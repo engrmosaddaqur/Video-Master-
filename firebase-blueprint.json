@@ -1,0 +1,191 @@
+{
+  "entities": {
+    "UserPublicProfile": {
+      "title": "UserPublicProfile",
+      "description": "Non-PII creator profile metadata for VIDEO MASTER studio accounts.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "photoUrl": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "createdAt", "updatedAt"]
+    },
+    "UserPrivateAccount": {
+      "title": "UserPrivateAccount",
+      "description": "Isolated PII document containing the user's verified email address.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "updatedAt"]
+    },
+    "CloudProject": {
+      "title": "CloudProject",
+      "description": "Cross-device cloud-synced VIDEO MASTER project timeline without raw binary media blobs.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "templateId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "aspectRatio": {
+          "type": "string",
+          "enum": ["16:9", "9:16", "1:1", "4:5", "4:3", "custom"]
+        },
+        "durationSec": {
+          "type": "number"
+        },
+        "clipCount": {
+          "type": "integer"
+        },
+        "payload": {
+          "type": "object",
+          "description": "Structured project timeline map (autoConfig, tracks, clips, mediaIds)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "name",
+        "templateId",
+        "aspectRatio",
+        "durationSec",
+        "clipCount",
+        "payload",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "BrandKit": {
+      "title": "BrandKit",
+      "description": "Creator brand kit preset (watermark, accent color, font family, logo position) strictly owned by userId.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "watermarkText": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "accentColor": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "fontFamily": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "logoPosition": {
+          "type": "string",
+          "enum": ["top-left", "top-right", "bottom-left", "bottom-right"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "name",
+        "watermarkText",
+        "accentColor",
+        "fontFamily",
+        "logoPosition",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "UserPublicProfile" },
+      "description": "Public studio profile for authenticated creators."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "UserPrivateAccount" },
+      "description": "Isolated PII account details strictly owned by userId."
+    },
+    "/users/{userId}/brandKits/{kitId}": {
+      "schema": { "$ref": "BrandKit" },
+      "description": "Creator brand kits scoped strictly under the authenticated owner."
+    },
+    "/projects/{projectId}": {
+      "schema": { "$ref": "CloudProject" },
+      "description": "Cloud-synced VIDEO MASTER projects scoped by ownerId."
+    }
+  }
+}

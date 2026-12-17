@@ -35,7 +35,19 @@ function getGeminiClient(): GoogleGenAI | null {
   });
 }
 
-app.use(express.json({ limit: '4mb' }));
+function getAudioGeminiClient(): GoogleGenAI | null {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY' || apiKey.trim() === '') {
+    return null;
+  }
+  return new GoogleGenAI({
+    apiKey,
+    apiVersion: 'v1beta',
+    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+  });
+}
+
+app.use(express.json({ limit: '25mb' }));
 
 app.get('/api/health', (_req, res) => {
   res.json({
@@ -201,6 +213,159 @@ app.post('/api/ai/generate-copy', async (req, res) => {
   }
 });
 
+// Speech-to-Text Auto-Subtitles (gemini-3.5-transcribe on v1beta)
+app.post('/api/ai/transcribe', async (req, res) => {
+  const audioAi = getAudioGeminiClient();
+  const ai = getGeminiClient();
+  if (!audioAi || !ai) {
+    res.status(503).json({
+      error: 'Gemini API key is not configured in Settings > Secrets.',
+    });
+    return;
+  }
+
+  const { audioBase64, mimeType = 'audio/webm', durationSec = 15, language = 'auto' } = req.body ?? {};
+  if (!audioBase64 || typeof audioBase64 !== 'string') {
+    res.status(400).json({ error: 'Audio payload is required for transcription.' });
+    return;
+  }
+
+  try {
+    const interaction = await audioAi.interactions.create({
+      model: 'gemini-3.5-transcribe',
+      input: [
+        {
+          type: 'audio',
+          data: audioBase64,
+          mime_type: mimeType,
+        },
+        {
+          type: 'text',
+          text:
+            language === 'Bengali'
+              ? 'Transcribe this audio accurately in Bengali (বাংলা script).'
+              : 'Transcribe this audio accurately.',
+        },
+      ],
+      store: false,
+    });
+
+    const transcript = interaction.output_text?.trim() || '';
+    if (!transcript) {
+      res.json({ transcript: '', subtitles: [] });
+      return;
+    }
+
+    // Segment transcript into timed subtitle cues
+    const segInteraction = await ai.interactions.create({
+      model: 'gemini-4-hydrogen',
+      system_instruction:
+        'Split the given transcript into short, readable video subtitle segments distributed evenly across the total audio duration.',
+      input: `Duration: ${Number(durationSec)} seconds.\nTranscript: "${transcript}"`,
+      store: false,
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: {
+          type: 'object',
+          properties: {
+            subtitles: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  startSec: { type: 'number' },
+                  endSec: { type: 'number' },
+                  text: { type: 'string' },
+                },
+                required: ['startSec', 'endSec', 'text'],
+              },
+            },
+          },
+          required: ['subtitles'],
+        },
+      },
+    });
+
+    const parsed = JSON.parse(segInteraction.output_text?.trim() || '{"subtitles":[]}');
+    res.json({
+      transcript,
+      subtitles: Array.isArray(parsed.subtitles) ? parsed.subtitles : [],
+    });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : 'Failed to transcribe audio.';
+    res.status(500).json({ error: message });
+  }
+});
+
+// AI Voice-Over Text-to-Speech (gemini-3.8-flash-lite-tts on v1beta)
+app.post('/api/ai/tts', async (req, res) => {
+  const audioAi = getAudioGeminiClient();
+  if (!audioAi) {
+    res.status(503).json({
+      error: 'Gemini API key is not configured in Settings > Secrets.',
+    });
+    return;
+  }
+
+  const {
+    text,
+    voice = 'Kore',
+    style = 'Clear, warm, professional video narrator',
+    language = 'en-US',
+  } = req.body ?? {};
+
+  if (!text || typeof text !== 'string' || !text.trim()) {
+    res.status(400).json({ error: 'Narration text is required.' });
+    return;
+  }
+
+  const allowedVoices = ['Puck', 'Charon', 'Kore', 'Fenrir', 'Zephyr'];
+  const safeVoice = allowedVoices.includes(voice) ? voice : 'Kore';
+
+  try {
+    const interaction = await audioAi.interactions.create({
+      model: 'gemini-3.8-flash-lite-tts',
+      input: [
+        {
+          type: 'text',
+          text: text.trim(),
+          annotations: [
+            {
+              type: 'speech_metadata',
+              style: String(style),
+            },
+          ],
+        },
+      ],
+      response_format: { type: 'audio' },
+      generation_config: {
+        speech_config: [
+          {
+            language: language === 'bn-BD' ? 'bn-BD' : 'en-US',
+            voice: safeVoice,
+          },
+        ],
+      },
+      store: false,
+    });
+
+    const audio = interaction.output_audio;
+    if (!audio?.data) {
+      res.status(502).json({ error: 'TTS model returned no audio output.' });
+      return;
+    }
+
+    res.json({
+      audioBase64: audio.data,
+      mimeType: audio.mime_type || 'audio/wav',
+    });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : 'Failed to generate AI voice-over.';
+    res.status(500).json({ error: message });
+  }
+});
+
 // Real FFmpeg Transcoding Endpoint (converts WebM canvas capture to true MP4 H.264 / H.265 / MOV)
 app.post(
   '/api/export/transcode',
@@ -229,7 +394,8 @@ app.post(
       ? String(req.query.crf)
       : '21';
 
-    const allowedFormat = formatParam === 'mov' ? 'mov' : 'mp4';
+    const allowedFormat =
+      formatParam === 'mov' ? 'mov' : formatParam === 'gif' ? 'gif' : 'mp4';
     const vCodec = codecParam === 'h265' ? 'libx265' : 'libx264';
 
     // Ensure even dimensions required by yuv420p
@@ -249,20 +415,42 @@ app.post(
     try {
       await fs.promises.writeFile(inputPath, bodyBuffer);
 
-      const args = [
-        '-y',
-        '-i', inputPath,
-        '-vf', `scale=${evenW}:${evenH}:force_original_aspect_ratio=decrease,pad=${evenW}:${evenH}:(ow-iw)/2:(oh-ih)/2`,
-        '-r', String(fpsParam),
-        '-c:v', vCodec,
-        '-preset', 'veryfast',
-        '-crf', crfParam,
-        '-pix_fmt', 'yuv420p',
-        '-c:a', 'aac',
-        '-b:a', audioBitrateParam,
-        '-movflags', '+faststart',
-        outputPath,
-      ];
+      const args =
+        allowedFormat === 'gif'
+          ? [
+              '-y',
+              '-i',
+              inputPath,
+              '-vf',
+              `fps=${Math.min(20, fpsParam)},scale=${Math.min(720, evenW)}:-1:flags=lanczos,split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse`,
+              '-loop',
+              '0',
+              outputPath,
+            ]
+          : [
+              '-y',
+              '-i',
+              inputPath,
+              '-vf',
+              `scale=${evenW}:${evenH}:force_original_aspect_ratio=decrease,pad=${evenW}:${evenH}:(ow-iw)/2:(oh-ih)/2`,
+              '-r',
+              String(fpsParam),
+              '-c:v',
+              vCodec,
+              '-preset',
+              'veryfast',
+              '-crf',
+              crfParam,
+              '-pix_fmt',
+              'yuv420p',
+              '-c:a',
+              'aac',
+              '-b:a',
+              audioBitrateParam,
+              '-movflags',
+              '+faststart',
+              outputPath,
+            ];
 
       await new Promise<void>((resolve, reject) => {
         const proc = spawn('ffmpeg', args);
@@ -281,7 +469,13 @@ app.post(
       });
 
       const stat = await fs.promises.stat(outputPath);
-      res.setHeader('Content-Type', allowedFormat === 'mov' ? 'video/quicktime' : 'video/mp4');
+      const mimeType =
+        allowedFormat === 'gif'
+          ? 'image/gif'
+          : allowedFormat === 'mov'
+            ? 'video/quicktime'
+            : 'video/mp4';
+      res.setHeader('Content-Type', mimeType);
       res.setHeader('Content-Length', String(stat.size));
       res.setHeader('Content-Disposition', `attachment; filename="VIDEO_MASTER_export.${allowedFormat}"`);
 
@@ -292,6 +486,177 @@ app.post(
     } catch (err: unknown) {
       cleanup();
       const message = err instanceof Error ? err.message : 'Transcode failed.';
+      if (!res.headersSent) {
+        res.status(500).json({ error: message });
+      }
+    }
+  }
+);
+
+// Faster-Than-Real-Time Turbo Render Endpoint (MJPEG image2pipe + Offline WAV -> MP4/MOV)
+app.post(
+  '/api/export/turbo-render',
+  express.raw({ type: 'application/octet-stream', limit: '350mb' }),
+  async (req, res) => {
+    if (!hasFfmpeg) {
+      res.status(503).json({ error: 'FFmpeg binary is not available on this host.' });
+      return;
+    }
+
+    const body = req.body;
+    if (!Buffer.isBuffer(body) || body.length < 8) {
+      res.status(400).json({ error: 'Invalid turbo-render binary payload.' });
+      return;
+    }
+
+    const jobId = crypto.randomUUID();
+    const tmpDir = os.tmpdir();
+    const audioPath = path.join(tmpDir, `vm_turbo_aud_${jobId}.wav`);
+    const outputPath = path.join(tmpDir, `vm_turbo_out_${jobId}.mp4`);
+
+    const cleanup = () => {
+      fs.promises.unlink(audioPath).catch(() => {});
+      fs.promises.unlink(outputPath).catch(() => {});
+    };
+
+    try {
+      const headerLen = body.readUInt32LE(0);
+      if (headerLen <= 0 || headerLen > 8192 || 4 + headerLen > body.length) {
+        res.status(400).json({ error: 'Corrupt turbo-render header.' });
+        return;
+      }
+
+      const meta = JSON.parse(body.subarray(4, 4 + headerLen).toString('utf-8')) as {
+        fps?: number;
+        width?: number;
+        height?: number;
+        format?: string;
+        codec?: string;
+        crf?: string;
+        audioBitrate?: string;
+        audioBytesLen?: number;
+      };
+
+      const fpsParam = Math.min(60, Math.max(15, Number(meta.fps) || 30));
+      const widthParam = Math.min(3840, Math.max(320, Number(meta.width) || 1280));
+      const heightParam = Math.min(2160, Math.max(240, Number(meta.height) || 720));
+      const evenW = widthParam % 2 === 0 ? widthParam : widthParam + 1;
+      const evenH = heightParam % 2 === 0 ? heightParam : heightParam + 1;
+      const allowedFormat =
+        meta.format === 'mov' ? 'mov' : meta.format === 'gif' ? 'gif' : 'mp4';
+      const vCodec = meta.codec === 'h265' ? 'libx265' : 'libx264';
+      const crfParam = ['18', '21', '24', '28'].includes(String(meta.crf)) ? String(meta.crf) : '21';
+      const audioBitrateParam = ['128k', '192k', '320k'].includes(String(meta.audioBitrate))
+        ? String(meta.audioBitrate)
+        : '192k';
+
+      const audioLen = Math.max(0, Number(meta.audioBytesLen) || 0);
+      const audioStart = 4 + headerLen;
+      const framesStart = audioStart + audioLen;
+      if (framesStart >= body.length) {
+        res.status(400).json({ error: 'No video frames found in turbo-render payload.' });
+        return;
+      }
+
+      const hasAudio = audioLen > 44 && allowedFormat !== 'gif';
+      if (hasAudio) {
+        await fs.promises.writeFile(audioPath, body.subarray(audioStart, framesStart));
+      }
+
+      const finalOutPath =
+        allowedFormat === 'mov'
+          ? outputPath.replace(/\.mp4$/, '.mov')
+          : allowedFormat === 'gif'
+            ? outputPath.replace(/\.mp4$/, '.gif')
+            : outputPath;
+
+      const args =
+        allowedFormat === 'gif'
+          ? [
+              '-y',
+              '-f',
+              'image2pipe',
+              '-vcodec',
+              'mjpeg',
+              '-framerate',
+              String(fpsParam),
+              '-i',
+              'pipe:0',
+              '-vf',
+              `fps=${Math.min(20, fpsParam)},scale=${Math.min(720, evenW)}:-1:flags=lanczos,split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse`,
+              '-loop',
+              '0',
+              finalOutPath,
+            ]
+          : [
+              '-y',
+              '-f',
+              'image2pipe',
+              '-vcodec',
+              'mjpeg',
+              '-framerate',
+              String(fpsParam),
+              '-i',
+              'pipe:0',
+              ...(hasAudio ? ['-i', audioPath] : []),
+              '-vf',
+              `scale=${evenW}:${evenH}:force_original_aspect_ratio=decrease,pad=${evenW}:${evenH}:(ow-iw)/2:(oh-ih)/2`,
+              '-c:v',
+              vCodec,
+              '-preset',
+              'veryfast',
+              '-crf',
+              crfParam,
+              '-pix_fmt',
+              'yuv420p',
+              ...(hasAudio ? ['-c:a', 'aac', '-b:a', audioBitrateParam, '-shortest'] : ['-an']),
+              '-movflags',
+              '+faststart',
+              finalOutPath,
+            ];
+
+      await new Promise<void>((resolve, reject) => {
+        const proc = spawn('ffmpeg', args);
+        let stderr = '';
+        proc.stderr.on('data', (chunk) => {
+          stderr += String(chunk);
+        });
+        proc.on('error', reject);
+        proc.on('close', (code) => {
+          if (code === 0) resolve();
+          else reject(new Error(`FFmpeg turbo exited with code ${code}: ${stderr.slice(-400)}`));
+        });
+
+        proc.stdin.on('error', () => {
+          // handled by close event
+        });
+        proc.stdin.end(body.subarray(framesStart));
+      });
+
+      const stat = await fs.promises.stat(finalOutPath);
+      const mimeType =
+        allowedFormat === 'gif'
+          ? 'image/gif'
+          : allowedFormat === 'mov'
+            ? 'video/quicktime'
+            : 'video/mp4';
+      res.setHeader('Content-Type', mimeType);
+      res.setHeader('Content-Length', String(stat.size));
+      res.setHeader('Content-Disposition', `attachment; filename="VIDEO_MASTER_export.${allowedFormat}"`);
+
+      const stream = fs.createReadStream(finalOutPath);
+      stream.on('close', () => {
+        cleanup();
+        fs.promises.unlink(finalOutPath).catch(() => {});
+      });
+      stream.on('error', () => {
+        cleanup();
+        fs.promises.unlink(finalOutPath).catch(() => {});
+      });
+      stream.pipe(res);
+    } catch (err: unknown) {
+      cleanup();
+      const message = err instanceof Error ? err.message : 'Turbo render failed.';
       if (!res.headersSent) {
         res.status(500).json({ error: message });
       }

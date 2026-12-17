@@ -1,19 +1,24 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Cloud,
+  CloudOff,
   Download,
   Film,
   FolderKanban,
   Home,
   Image as ImageIcon,
   Layers,
+  LogOut,
   Music,
   Settings,
   Sparkles,
   Wand2,
 } from 'lucide-react';
+import { onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/auth';
 import {
   AIPlanResult,
   AutoStudioConfig,
+  BrandKit,
   ColorPresetName,
   ExportHistoryItem,
   MediaItem,
@@ -28,6 +33,8 @@ import {
   createDefaultAutoConfig,
   createDefaultEffects,
 } from './engine/compositor';
+import { analyzeAudioBeats, snapVisualClipsToBeats } from './engine/beatSync';
+import { getBuiltInAudioBuffer } from './data/audioLibrary';
 import {
   deleteMediaFromDB,
   deleteProjectFromDB,
@@ -47,11 +54,61 @@ import { ProTimelineEditor } from './components/ProTimelineEditor';
 import { AudioStudioView } from './components/AudioStudioView';
 import { AIAssistantView } from './components/AIAssistantView';
 import { ExportModal } from './components/ExportModal';
+import { OfflineIndicator, PWAInstallButton } from './hooks/usePWAInstall';
+import { StudioLang, TRANSLATIONS } from './i18n/translations';
+import { auth, googleProvider } from './firebase';
+import {
+  deleteBrandKitFromCloud,
+  deleteCloudProject,
+  ensureUserProfile,
+  loadBrandKitsFromCloud,
+  loadCloudProjects,
+  saveBrandKitToCloud,
+  saveProjectToCloud,
+  uploadMediaToCloudStorage,
+} from './services/cloudSync';
+
+const CUSTOM_TEMPLATES_STORAGE_KEY = 'video_master_custom_templates_v1';
+const BRAND_KITS_STORAGE_KEY = 'video_master_brand_kits_v1';
+const STUDIO_LANG_STORAGE_KEY = 'video_master_lang_v1';
 
 export default function App() {
   const [view, setView] = useState<StudioView>('home');
   const [ffmpegAvailable, setFfmpegAvailable] = useState(false);
   const [aiAvailable, setAiAvailable] = useState(false);
+  const [cloudUser, setCloudUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [cloudSyncing, setCloudSyncing] = useState(false);
+  const [cloudStatus, setCloudStatus] = useState<string | null>(null);
+  const lastCloudSyncHashRef = useRef<string>('');
+  const [lang, setLang] = useState<StudioLang>(() => {
+    try {
+      return localStorage.getItem(STUDIO_LANG_STORAGE_KEY) === 'bn' ? 'bn' : 'en';
+    } catch {
+      return 'en';
+    }
+  });
+  const t = TRANSLATIONS[lang];
+
+  const [brandKits, setBrandKits] = useState<BrandKit[]>(() => {
+    try {
+      const raw = localStorage.getItem(BRAND_KITS_STORAGE_KEY);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  });
+
+  const [customTemplates, setCustomTemplates] = useState<VideoTemplate[]>(() => {
+    try {
+      const raw = localStorage.getItem(CUSTOM_TEMPLATES_STORAGE_KEY);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  });
 
   const starterMedia = useMemo(() => getBuiltInStarterMedia(), []);
   const [userMedia, setUserMedia] = useState<MediaItem[]>([]);
@@ -89,9 +146,14 @@ export default function App() {
   const [isPlaying, setIsPlaying] = useState(false);
   const [exportModalOpen, setExportModalOpen] = useState(false);
 
+  const allTemplates = useMemo(
+    () => [...customTemplates, ...TEMPLATE_LIBRARY],
+    [customTemplates]
+  );
+
   const activeTemplate = useMemo(
-    () => TEMPLATE_LIBRARY.find((t) => t.id === project.templateId) || TEMPLATE_LIBRARY[0],
-    [project.templateId]
+    () => allTemplates.find((t) => t.id === project.templateId) || TEMPLATE_LIBRARY[0],
+    [allTemplates, project.templateId]
   );
 
   // Hydrate health capabilities, IndexedDB projects, media, and export history
@@ -124,6 +186,57 @@ export default function App() {
     listExportHistoryFromDB()
       .then((hist) => setExportHistory(hist))
       .catch(() => {});
+
+    const unsubscribeAuth = onAuthStateChanged(auth, async (user) => {
+      setCloudUser(user);
+      setAuthReady(true);
+      if (user && user.emailVerified) {
+        setCloudSyncing(true);
+        try {
+          await ensureUserProfile(user);
+          const [remoteProjects, remoteKits] = await Promise.all([
+            loadCloudProjects(user),
+            loadBrandKitsFromCloud(user).catch(() => []),
+          ]);
+          if (remoteProjects.length > 0) {
+            setSavedProjects((localPrev) => {
+              const map = new Map<string, ProjectData>();
+              localPrev.forEach((p) => map.set(p.id, p));
+              remoteProjects.forEach((rp) => {
+                const existing = map.get(rp.id);
+                if (!existing || rp.updatedAt >= existing.updatedAt) {
+                  map.set(rp.id, rp);
+                }
+              });
+              return Array.from(map.values()).sort((a, b) => b.updatedAt - a.updatedAt);
+            });
+          }
+          if (remoteKits.length > 0) {
+            setBrandKits((localPrev) => {
+              const map = new Map<string, BrandKit>();
+              localPrev.forEach((k) => map.set(k.id, k));
+              remoteKits.forEach((rk) => map.set(rk.id, rk));
+              const merged = Array.from(map.values()).sort((a, b) => b.updatedAt - a.updatedAt);
+              try {
+                localStorage.setItem(BRAND_KITS_STORAGE_KEY, JSON.stringify(merged));
+              } catch {
+                // ignore
+              }
+              return merged;
+            });
+          }
+          setCloudStatus('Synced');
+        } catch (err: unknown) {
+          setCloudStatus(err instanceof Error ? err.message : 'Cloud sync error');
+        } finally {
+          setCloudSyncing(false);
+        }
+      } else {
+        setCloudStatus(null);
+      }
+    });
+
+    return () => unsubscribeAuth();
   }, []);
 
   // Periodic Autosave to IndexedDB
@@ -139,6 +252,68 @@ export default function App() {
     }, 800);
     return () => clearTimeout(timer);
   }, [project]);
+
+  // Quota-efficient debounced Cloud Sync (only when signed in & changed after 3s idle)
+  useEffect(() => {
+    if (!authReady || !cloudUser || !cloudUser.emailVerified) return;
+    const syncKey = `${project.id}:${project.updatedAt}:${project.clips.length}:${project.name}`;
+    if (syncKey === lastCloudSyncHashRef.current) return;
+
+    const timer = window.setTimeout(async () => {
+      setCloudSyncing(true);
+      try {
+        await saveProjectToCloud(cloudUser, project);
+        lastCloudSyncHashRef.current = syncKey;
+        setCloudStatus('Synced');
+      } catch {
+        setCloudStatus('Sync failed');
+      } finally {
+        setCloudSyncing(false);
+      }
+    }, 3000);
+
+    return () => clearTimeout(timer);
+  }, [authReady, cloudUser, project]);
+
+  const handleSignInGoogle = async () => {
+    setCloudStatus(null);
+    try {
+      await signInWithPopup(auth, googleProvider);
+    } catch {
+      setCloudStatus('Sign-in cancelled');
+    }
+  };
+
+  const handleSignOutGoogle = async () => {
+    await signOut(auth);
+    lastCloudSyncHashRef.current = '';
+    setCloudStatus(null);
+  };
+
+  const handleManualCloudSync = async () => {
+    if (!cloudUser || !cloudUser.emailVerified) return;
+    setCloudSyncing(true);
+    try {
+      await saveProjectToCloud(cloudUser, project);
+      const remoteProjects = await loadCloudProjects(cloudUser);
+      if (remoteProjects.length > 0) {
+        setSavedProjects((localPrev) => {
+          const map = new Map<string, ProjectData>();
+          localPrev.forEach((p) => map.set(p.id, p));
+          remoteProjects.forEach((rp) => {
+            const existing = map.get(rp.id);
+            if (!existing || rp.updatedAt >= existing.updatedAt) {
+              map.set(rp.id, rp);
+            }
+          });
+          return Array.from(map.values()).sort((a, b) => b.updatedAt - a.updatedAt);
+        });
+      }
+      setCloudStatus('Synced');
+    } finally {
+      setCloudSyncing(false);
+    }
+  };
 
   const handleUpdateProject = (
     updater: (prev: ProjectData) => ProjectData,
@@ -319,10 +494,120 @@ export default function App() {
     setView('editor');
   };
 
+  const handleImportTemplatePack = (imported: VideoTemplate[]) => {
+    setCustomTemplates((prev) => {
+      const next = [...imported, ...prev];
+      try {
+        localStorage.setItem(CUSTOM_TEMPLATES_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // ignore quota errors
+      }
+      return next;
+    });
+  };
+
+  const handleBeatSyncProject = (beatsSec: number[]) => {
+    handleUpdateProject((prev) => snapVisualClipsToBeats(prev, beatsSec, 2));
+    setCurrentTime(0);
+  };
+
+  const handleBeatSyncActiveMusic = async (): Promise<{ bpm: number; cuts: number }> => {
+    const musicClip = project.clips.find((c) => c.type === 'audio' && c.trackId === 'track_audio_music');
+    let buffer: AudioBuffer | null = null;
+    if (musicClip?.mediaId) {
+      const media = mediaMap.get(musicClip.mediaId);
+      if (media) {
+        const ctx = new AudioContext();
+        try {
+          const resp = await fetch(media.url);
+          const arr = await resp.arrayBuffer();
+          buffer = await ctx.decodeAudioData(arr);
+        } finally {
+          ctx.close().catch(() => {});
+        }
+      }
+    } else {
+      const trackId = musicClip?.audioTrackId || project.autoConfig.musicTrackId;
+      buffer = await getBuiltInAudioBuffer(trackId, 44100);
+    }
+
+    if (!buffer) return { bpm: 110, cuts: 0 };
+    const analysis = analyzeAudioBeats(buffer);
+    handleBeatSyncProject(analysis.beatsSec);
+    return { bpm: analysis.bpm, cuts: analysis.beatsSec.length };
+  };
+
+  const handleToggleLanguage = () => {
+    setLang((prev) => {
+      const next: StudioLang = prev === 'en' ? 'bn' : 'en';
+      try {
+        localStorage.setItem(STUDIO_LANG_STORAGE_KEY, next);
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
+  const handleSaveBrandKit = (kit: BrandKit) => {
+    setBrandKits((prev) => {
+      const next = [kit, ...prev.filter((k) => k.id !== kit.id)];
+      try {
+        localStorage.setItem(BRAND_KITS_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+    if (cloudUser && cloudUser.emailVerified) {
+      saveBrandKitToCloud(cloudUser, kit).catch(() => {});
+    }
+  };
+
+  const handleDeleteBrandKit = (id: string) => {
+    setBrandKits((prev) => {
+      const next = prev.filter((k) => k.id !== id);
+      try {
+        localStorage.setItem(BRAND_KITS_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+    if (cloudUser && cloudUser.emailVerified) {
+      deleteBrandKitFromCloud(cloudUser, id).catch(() => {});
+    }
+  };
+
+  const handleApplyBrandKit = (kit: BrandKit) => {
+    handleUpdateAutoConfig({
+      watermarkText: kit.watermarkText,
+      showWatermark: true,
+      logoPosition: kit.logoPosition,
+      fontFamily: kit.fontFamily,
+      textColor: kit.accentColor,
+    });
+  };
+
+  const handleUploadMediaToCloud = async (item: MediaItem) => {
+    if (!cloudUser) throw new Error('Sign in with Google first to upload media.');
+    const downloadUrl = await uploadMediaToCloudStorage(cloudUser, item);
+    setUserMedia((prev) =>
+      prev.map((m) => {
+        if (m.id !== item.id) return m;
+        const updated = { ...m, cloudUrl: downloadUrl };
+        saveMediaToDB(updated).catch(() => {});
+        return updated;
+      })
+    );
+  };
+
   return (
     <div className="min-h-screen bg-[#0B0D11] text-[#F1F3F7] flex flex-col pb-20 md:pb-0">
+      <OfflineIndicator />
+
       {/* Top Bar: Clean 3-Zone Contract */}
-      <header className="sticky top-0 z-40 h-14 bg-[#0E1117]/95 backdrop-blur-md border-b border-[#222734] px-4 lg:px-6 flex items-center justify-between gap-8">
+      <header className="sticky top-0 z-40 h-14 bg-[#0E1117]/95 backdrop-blur-md border-b border-[#222734] px-4 lg:px-6 flex items-center justify-between gap-6">
         <a
           href="#home"
           onClick={(e) => {
@@ -337,11 +622,11 @@ export default function App() {
         <nav className="hidden md:flex items-center gap-6 text-xs font-medium text-slate-400">
           {(
             [
-              { id: 'home', label: 'Home' },
-              { id: 'auto', label: 'Auto Studio' },
-              { id: 'templates', label: 'Templates' },
-              { id: 'editor', label: 'Pro Editor' },
-              { id: 'ai', label: 'AI Director' },
+              { id: 'home', label: t.navHome },
+              { id: 'auto', label: t.navAuto },
+              { id: 'templates', label: t.navTemplates },
+              { id: 'editor', label: t.navEditor },
+              { id: 'ai', label: t.navAI },
             ] as Array<{ id: StudioView; label: string }>
           ).map((item) => (
             <button
@@ -359,14 +644,57 @@ export default function App() {
           ))}
         </nav>
 
-        <div className="flex items-center gap-3 shrink-0">
+        <div className="flex items-center gap-2 shrink-0">
+          <PWAInstallButton />
+
+          <button
+            type="button"
+            onClick={handleToggleLanguage}
+            title="Switch Studio UI Language (English / বাংলা)"
+            className="px-2.5 py-1.5 bg-[#171C26] hover:bg-[#1F2633] border border-[#262E3F] text-xs font-medium text-slate-200 rounded-lg whitespace-nowrap shrink-0"
+          >
+            {lang === 'en' ? 'বাংলা' : 'EN'}
+          </button>
+
+          {cloudUser ? (
+            <div className="hidden sm:flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={handleManualCloudSync}
+                disabled={cloudSyncing}
+                title={cloudUser.email || 'Cloud Sync'}
+                className="px-3 py-1.5 bg-[#171C26] hover:bg-[#1F2633] border border-[#262E3F] text-xs text-slate-200 rounded-lg flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              >
+                <Cloud className="w-3.5 h-3.5 text-emerald-400" />
+                <span>{cloudSyncing ? t.syncing : cloudStatus || t.cloudReady}</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleSignOutGoogle}
+                title="Sign out"
+                className="p-2 text-slate-400 hover:text-white rounded-lg hover:bg-[#171C26]"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={handleSignInGoogle}
+              className="px-3 py-1.5 bg-[#171C26] hover:bg-[#1F2633] border border-[#262E3F] text-xs font-medium text-slate-200 rounded-lg flex items-center gap-1.5 whitespace-nowrap shrink-0"
+            >
+              <CloudOff className="w-3.5 h-3.5 text-slate-400" />
+              <span className="hidden sm:inline">{t.signInSync}</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => setExportModalOpen(true)}
             className="px-4 py-2 bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold rounded-lg flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
           >
             <Download className="w-3.5 h-3.5" />
-            <span>Export</span>
+            <span>{t.exportBtn}</span>
           </button>
         </div>
       </header>
@@ -376,10 +704,10 @@ export default function App() {
         <div className="flex items-center gap-1">
           {(
             [
-              { id: 'audio', icon: Music, label: 'Audio Studio' },
-              { id: 'media', icon: ImageIcon, label: 'Media Library' },
-              { id: 'projects', icon: FolderKanban, label: 'Projects' },
-              { id: 'settings', icon: Settings, label: 'Settings & CI' },
+              { id: 'audio', icon: Music, label: t.navAudio },
+              { id: 'media', icon: ImageIcon, label: t.navMedia },
+              { id: 'projects', icon: FolderKanban, label: t.navProjects },
+              { id: 'settings', icon: Settings, label: t.navSettings },
             ] as Array<{ id: StudioView; icon: React.FC<{ className?: string }>; label: string }>
           ).map((sub) => {
             const Icon = sub.icon;
@@ -429,7 +757,9 @@ export default function App() {
         {view === 'templates' && (
           <TemplateBrowser
             selectedTemplateId={project.templateId}
+            customTemplates={customTemplates}
             onSelectTemplate={(tpl) => handleSelectTemplate(tpl, true)}
+            onImportTemplatePack={handleImportTemplatePack}
           />
         )}
 
@@ -473,6 +803,7 @@ export default function App() {
             onUpdateProject={handleUpdateProject}
             onImportFiles={handleImportFiles}
             onApplyTemplate={(tpl) => handleSelectTemplate(tpl, false)}
+            onBeatSyncTimeline={handleBeatSyncActiveMusic}
             onOpenExport={() => setExportModalOpen(true)}
           />
         )}
@@ -481,9 +812,12 @@ export default function App() {
           <AudioStudioView
             mediaLibrary={mediaLibrary}
             activeMusicId={project.autoConfig.musicTrackId}
+            aiAvailable={aiAvailable}
             onSelectProjectMusic={(trackId) => {
               handleUpdateAutoConfig({ musicTrackId: trackId });
             }}
+            onBeatSyncProject={(beatsSec) => handleBeatSyncProject(beatsSec)}
+            onInsertTranscribedSubtitles={handleInsertAISubtitles}
             onAddAudioClipAtPlayhead={(id, label, isCustom, durationSec) => {
               handleUpdateProject((prev) => ({
                 ...prev,
@@ -538,7 +872,9 @@ export default function App() {
         {view === 'media' && (
           <MediaLibraryView
             mediaLibrary={mediaLibrary}
+            cloudSignedIn={Boolean(cloudUser && cloudUser.emailVerified)}
             onImportFiles={handleImportFiles}
+            onUploadMediaToCloud={handleUploadMediaToCloud}
             onToggleFavorite={(id) => {
               setUserMedia((prev) =>
                 prev.map((m) => {
@@ -561,6 +897,10 @@ export default function App() {
           <ProjectsManagerView
             projects={savedProjects}
             currentProjectId={project.id}
+            cloudUserEmail={cloudUser?.email || null}
+            cloudSyncing={cloudSyncing}
+            onSignInGoogle={handleSignInGoogle}
+            onSyncNow={handleManualCloudSync}
             onCreateNew={() => {
               const newTpl = TEMPLATE_LIBRARY[0];
               const newCfg = createDefaultAutoConfig(newTpl);
@@ -603,6 +943,9 @@ export default function App() {
             }}
             onDeleteProject={(id) => {
               deleteProjectFromDB(id).catch(() => {});
+              if (cloudUser && cloudUser.emailVerified) {
+                deleteCloudProject(id).catch(() => {});
+              }
               setSavedProjects((prev) => prev.filter((p) => p.id !== id));
             }}
             onImportProjectJSON={async (file) => {
@@ -631,6 +974,13 @@ export default function App() {
           <SettingsAndBlueprintView
             ffmpegAvailable={ffmpegAvailable}
             aiAvailable={aiAvailable}
+            cloudUserEmail={cloudUser?.email || null}
+            brandKits={brandKits}
+            onSaveBrandKit={handleSaveBrandKit}
+            onDeleteBrandKit={handleDeleteBrandKit}
+            onApplyBrandKit={handleApplyBrandKit}
+            onSignInGoogle={handleSignInGoogle}
+            onSignOutGoogle={handleSignOutGoogle}
           />
         )}
       </main>

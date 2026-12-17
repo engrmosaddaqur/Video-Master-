@@ -1,11 +1,13 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   Copy,
   Eye,
   EyeOff,
   Film,
   Layers,
   Lock,
+  Magnet,
   Music,
   Palette,
   PanelLeft,
@@ -39,8 +41,20 @@ import {
 } from '../types/studio';
 import { TEMPLATE_LIBRARY } from '../data/templates';
 import { BUILTIN_MUSIC_TRACKS, BUILTIN_SFX_TRACKS } from '../data/audioLibrary';
-import { createDefaultEffects } from '../engine/compositor';
+import { createDefaultEffects, splitClipAtTime } from '../engine/compositor';
+import { parseCubeLUT } from '../engine/lut';
 import { formatTimecode, VideoPreviewCanvas } from './VideoPreviewCanvas';
+
+const STICKER_PRESETS = [
+  { emoji: '🔥', label: 'Trending Fire' },
+  { emoji: '✨', label: 'Sparkle Star' },
+  { emoji: '🚀', label: 'Launch Rocket' },
+  { emoji: '🎬', label: 'Cinema Clap' },
+  { emoji: '❤️', label: 'Love Heart' },
+  { emoji: '⚡', label: 'Energy Bolt' },
+  { emoji: '🎉', label: 'Celebration' },
+  { emoji: '💯', label: '100 Score' },
+];
 
 interface ProTimelineEditorProps {
   project: ProjectData;
@@ -57,6 +71,7 @@ interface ProTimelineEditorProps {
   onUpdateProject: (updater: (prev: ProjectData) => ProjectData, recordHistory?: boolean) => void;
   onImportFiles: (files: FileList | File[]) => Promise<MediaItem[]>;
   onApplyTemplate: (tpl: VideoTemplate) => void;
+  onBeatSyncTimeline?: () => Promise<{ bpm: number; cuts: number }>;
   onOpenExport: () => void;
 }
 
@@ -78,6 +93,7 @@ export const ProTimelineEditor: React.FC<ProTimelineEditorProps> = ({
   onUpdateProject,
   onImportFiles,
   onApplyTemplate,
+  onBeatSyncTimeline,
   onOpenExport,
 }) => {
   const [leftTab, setLeftTab] = useState<LeftTab>('media');
@@ -86,14 +102,172 @@ export const ProTimelineEditor: React.FC<ProTimelineEditorProps> = ({
     project.clips[0]?.id ?? null
   );
   const [pxPerSec, setPxPerSec] = useState(48);
+  const [snapEnabled, setSnapEnabled] = useState(true);
   const [showLeftPanel, setShowLeftPanel] = useState(true);
   const [showRightPanel, setShowRightPanel] = useState(true);
+  const [beatLabel, setBeatLabel] = useState<string | null>(null);
+  const [lutError, setLutError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const lutInputRef = useRef<HTMLInputElement | null>(null);
+
+  const dragRef = useRef<{
+    mode: 'move' | 'trim_left' | 'trim_right';
+    clipId: string;
+    trackId: string;
+    startClientX: number;
+    origStartSec: number;
+    origDurationSec: number;
+    origTrimStartSec: number;
+    recordedUndo: boolean;
+  } | null>(null);
 
   const selectedClip = useMemo(
     () => project.clips.find((c) => c.id === selectedClipId) ?? null,
     [project.clips, selectedClipId]
   );
+
+  // Desktop NLE Keyboard Shortcuts (Space, J/K/L, S, Delete, Undo/Redo)
+  const latestRef = useRef({
+    currentTime,
+    isPlaying,
+    durationSec: project.durationSec,
+    selectedClip,
+    onPlayingChange,
+    onTimeChange,
+    onUndo,
+    onRedo,
+  });
+  latestRef.current = {
+    currentTime,
+    isPlaying,
+    durationSec: project.durationSec,
+    selectedClip,
+    onPlayingChange,
+    onTimeChange,
+    onUndo,
+    onRedo,
+  };
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) {
+        return;
+      }
+      const s = latestRef.current;
+
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) s.onRedo();
+        else s.onUndo();
+        return;
+      }
+
+      if (e.code === 'Space') {
+        e.preventDefault();
+        s.onPlayingChange(!s.isPlaying);
+      } else if (e.code === 'KeyK') {
+        e.preventDefault();
+        s.onPlayingChange(false);
+      } else if (e.code === 'KeyJ') {
+        e.preventDefault();
+        s.onTimeChange(Math.max(0, Number((s.currentTime - 2).toFixed(2))));
+      } else if (e.code === 'KeyL') {
+        e.preventDefault();
+        s.onTimeChange(Math.min(s.durationSec, Number((s.currentTime + 2).toFixed(2))));
+      } else if (e.code === 'KeyS' && s.selectedClip && !e.metaKey && !e.ctrlKey) {
+        e.preventDefault();
+        onUpdateProject((prev) => {
+          const result = splitClipAtTime(prev.clips, s.selectedClip!.id, s.currentTime);
+          if (!result.newClipId) return prev;
+          setSelectedClipId(result.newClipId);
+          return { ...prev, clips: result.clips, updatedAt: Date.now() };
+        });
+      } else if ((e.key === 'Delete' || e.key === 'Backspace') && s.selectedClip) {
+        e.preventDefault();
+        const delId = s.selectedClip.id;
+        onUpdateProject((prev) => {
+          const nextClips = prev.clips.filter((c) => c.id !== delId);
+          const maxEnd = nextClips.reduce((m, c) => Math.max(m, c.startSec + c.durationSec), 6);
+          return { ...prev, clips: nextClips, durationSec: Number(maxEnd.toFixed(2)), updatedAt: Date.now() };
+        });
+        setSelectedClipId(null);
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  // Drag-to-move & Edge-trim pointer listeners
+  useEffect(() => {
+    const onPointerMove = (e: PointerEvent) => {
+      const drag = dragRef.current;
+      if (!drag) return;
+      const deltaSec = (e.clientX - drag.startClientX) / pxPerSec;
+      const recordNow = !drag.recordedUndo;
+      drag.recordedUndo = true;
+
+      onUpdateProject((prev) => {
+        const snapPoints = snapEnabled
+          ? [
+              currentTime,
+              ...prev.clips
+                .filter((c) => c.id !== drag.clipId)
+                .flatMap((c) => [c.startSec, c.startSec + c.durationSec]),
+            ]
+          : [];
+
+        const nextClips = prev.clips.map((c) => {
+          if (c.id !== drag.clipId) return c;
+          if (drag.mode === 'move') {
+            let nextStart = Math.max(0, drag.origStartSec + deltaSec);
+            if (snapEnabled) {
+              for (const sp of snapPoints) {
+                if (Math.abs(nextStart - sp) < 0.22) {
+                  nextStart = sp;
+                  break;
+                }
+                if (Math.abs(nextStart + drag.origDurationSec - sp) < 0.22) {
+                  nextStart = Math.max(0, sp - drag.origDurationSec);
+                  break;
+                }
+              }
+            }
+            return { ...c, startSec: Number(nextStart.toFixed(2)) };
+          }
+          if (drag.mode === 'trim_left') {
+            const maxShift = drag.origDurationSec - 0.4;
+            const minShift = -drag.origStartSec;
+            const clampedDelta = Math.max(minShift, Math.min(maxShift, deltaSec));
+            return {
+              ...c,
+              startSec: Number((drag.origStartSec + clampedDelta).toFixed(2)),
+              durationSec: Number((drag.origDurationSec - clampedDelta).toFixed(2)),
+              trimStartSec: Math.max(0, Number((drag.origTrimStartSec + clampedDelta).toFixed(2))),
+            };
+          }
+          const nextDur = Math.max(0.4, drag.origDurationSec + deltaSec);
+          return { ...c, durationSec: Number(nextDur.toFixed(2)) };
+        });
+
+        const maxEnd = nextClips.reduce((m, c) => Math.max(m, c.startSec + c.durationSec), 6);
+        return { ...prev, clips: nextClips, durationSec: Number(maxEnd.toFixed(2)), updatedAt: Date.now() };
+      }, recordNow);
+    };
+
+    const onPointerUp = () => {
+      dragRef.current = null;
+    };
+
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+    return () => {
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+    };
+  }, [pxPerSec, snapEnabled, currentTime]);
 
   const updateSelectedClip = (
     updater: (clip: TimelineClip) => TimelineClip,
@@ -240,7 +414,7 @@ export const ProTimelineEditor: React.FC<ProTimelineEditorProps> = ({
     setRightTab('audio');
   };
 
-  const addOverlayToTimeline = (kind: OverlayKind, label: string) => {
+  const addOverlayToTimeline = (kind: OverlayKind, label: string, stickerEmoji?: string) => {
     const newClip: TimelineClip = {
       id: `clip_ov_${crypto.randomUUID()}`,
       trackId: 'track_overlay',
@@ -250,7 +424,7 @@ export const ProTimelineEditor: React.FC<ProTimelineEditorProps> = ({
       durationSec: Math.min(8, Math.max(3, project.durationSec - currentTime)),
       trimStartSec: 0,
       speed: 1,
-      opacity: 0.8,
+      opacity: stickerEmoji ? 1 : 0.8,
       volume: 0,
       fadeInSec: 0.3,
       fadeOutSec: 0.3,
@@ -264,6 +438,7 @@ export const ProTimelineEditor: React.FC<ProTimelineEditorProps> = ({
       motionPreset: 'static',
       effects: createDefaultEffects('natural'),
       overlayKind: kind,
+      stickerEmoji,
       keyframes: [],
     };
     onUpdateProject((prev) => ({
@@ -277,30 +452,18 @@ export const ProTimelineEditor: React.FC<ProTimelineEditorProps> = ({
   // Timeline Clip Actions
   const handleSplitAtPlayhead = () => {
     if (!selectedClip) return;
-    if (
-      currentTime <= selectedClip.startSec + 0.25 ||
-      currentTime >= selectedClip.startSec + selectedClip.durationSec - 0.25
-    ) {
-      return;
-    }
-    const splitOffset = currentTime - selectedClip.startSec;
-    const firstPart: TimelineClip = {
-      ...selectedClip,
-      durationSec: Number(splitOffset.toFixed(2)),
-    };
-    const secondPart: TimelineClip = {
-      ...selectedClip,
-      id: `clip_${crypto.randomUUID()}`,
-      startSec: Number(currentTime.toFixed(2)),
-      durationSec: Number((selectedClip.durationSec - splitOffset).toFixed(2)),
-      trimStartSec: Number((selectedClip.trimStartSec + splitOffset * selectedClip.speed).toFixed(2)),
-    };
-    onUpdateProject((prev) => ({
-      ...prev,
-      clips: prev.clips.flatMap((c) => (c.id === selectedClip.id ? [firstPart, secondPart] : [c])),
-      updatedAt: Date.now(),
-    }));
-    setSelectedClipId(secondPart.id);
+    let createdId: string | null = null;
+    onUpdateProject((prev) => {
+      const result = splitClipAtTime(prev.clips, selectedClip.id, currentTime);
+      createdId = result.newClipId;
+      if (!createdId) return prev;
+      return {
+        ...prev,
+        clips: result.clips,
+        updatedAt: Date.now(),
+      };
+    });
+    if (createdId) setSelectedClipId(createdId);
   };
 
   const handleDuplicateClip = () => {
@@ -403,6 +566,25 @@ export const ProTimelineEditor: React.FC<ProTimelineEditorProps> = ({
             <Trash2 className="w-3.5 h-3.5" />
             <span className="hidden sm:inline">Delete</span>
           </button>
+
+          {onBeatSyncTimeline && (
+            <>
+              <div className="h-4 w-px bg-[#252B3B] mx-1" />
+              <button
+                type="button"
+                onClick={async () => {
+                  const res = await onBeatSyncTimeline();
+                  setBeatLabel(`Synced · ${res.bpm} BPM`);
+                  window.setTimeout(() => setBeatLabel(null), 3500);
+                }}
+                className="px-2.5 py-1.5 rounded-lg text-xs font-medium text-amber-300 hover:bg-amber-500/10 flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                title="Align visual cuts to active music track beats"
+              >
+                <Activity className="w-3.5 h-3.5" />
+                <span>{beatLabel || 'Beat-Sync'}</span>
+              </button>
+            </>
+          )}
         </div>
 
         <div className="flex items-center gap-2">
@@ -669,27 +851,48 @@ export const ProTimelineEditor: React.FC<ProTimelineEditorProps> = ({
               )}
 
               {leftTab === 'overlays' && (
-                <div className="grid grid-cols-2 gap-2">
-                  {(
-                    [
-                      { id: 'particles', label: 'Particles' },
-                      { id: 'light_leak', label: 'Light Leak' },
-                      { id: 'film_grain', label: 'Film Grain' },
-                      { id: 'bokeh', label: 'Golden Bokeh' },
-                      { id: 'scanlines', label: 'Scanlines' },
-                      { id: 'vignette_frame', label: 'Letterbox' },
-                      { id: 'neon_border', label: 'Neon Border' },
-                    ] as Array<{ id: OverlayKind; label: string }>
-                  ).map((ov) => (
-                    <button
-                      key={ov.id}
-                      type="button"
-                      onClick={() => addOverlayToTimeline(ov.id, ov.label)}
-                      className="p-2.5 rounded-lg bg-[#0B0D11] border border-[#222734] hover:border-emerald-500 text-xs text-slate-200 text-left"
-                    >
-                      + {ov.label}
-                    </button>
-                  ))}
+                <div className="flex flex-col gap-3">
+                  <div className="grid grid-cols-2 gap-2">
+                    {(
+                      [
+                        { id: 'particles', label: 'Particles' },
+                        { id: 'light_leak', label: 'Light Leak' },
+                        { id: 'film_grain', label: 'Film Grain' },
+                        { id: 'bokeh', label: 'Golden Bokeh' },
+                        { id: 'scanlines', label: 'Scanlines' },
+                        { id: 'vignette_frame', label: 'Letterbox' },
+                        { id: 'neon_border', label: 'Neon Border' },
+                      ] as Array<{ id: OverlayKind; label: string }>
+                    ).map((ov) => (
+                      <button
+                        key={ov.id}
+                        type="button"
+                        onClick={() => addOverlayToTimeline(ov.id, ov.label)}
+                        className="p-2.5 rounded-lg bg-[#0B0D11] border border-[#222734] hover:border-emerald-500 text-xs text-slate-200 text-left"
+                      >
+                        + {ov.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="pt-2 border-t border-[#222734]">
+                    <div className="text-[11px] font-medium text-slate-400 mb-2">
+                      Animated Stickers
+                    </div>
+                    <div className="grid grid-cols-4 gap-1.5">
+                      {STICKER_PRESETS.map((st) => (
+                        <button
+                          key={st.label}
+                          type="button"
+                          onClick={() => addOverlayToTimeline('none', `${st.emoji} ${st.label}`, st.emoji)}
+                          title={st.label}
+                          className="py-2 rounded-lg bg-[#0B0D11] border border-[#222734] hover:border-emerald-500 text-base flex items-center justify-center"
+                        >
+                          {st.emoji}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
                 </div>
               )}
             </div>
@@ -931,7 +1134,7 @@ export const ProTimelineEditor: React.FC<ProTimelineEditorProps> = ({
                   )}
 
                   {rightTab === 'color' && (
-                    <div className="flex flex-col gap-2.5">
+                    <div className="flex flex-col gap-3">
                       {(
                         [
                           { key: 'brightness', label: 'Brightness', min: -50, max: 50 },
@@ -963,6 +1166,153 @@ export const ProTimelineEditor: React.FC<ProTimelineEditorProps> = ({
                           />
                         </div>
                       ))}
+
+                      {/* Chroma Key Green/Blue Screen */}
+                      <div className="pt-2.5 border-t border-[#222734] flex flex-col gap-2">
+                        <label className="flex items-center justify-between text-slate-200 cursor-pointer">
+                          <span className="font-medium">Chroma Key (Keyout)</span>
+                          <input
+                            type="checkbox"
+                            checked={Boolean(selectedClip.effects.chromaKeyEnabled)}
+                            onChange={(e) =>
+                              updateSelectedClip((c) => ({
+                                ...c,
+                                effects: {
+                                  ...c.effects,
+                                  chromaKeyEnabled: e.target.checked,
+                                  chromaKeyColor: c.effects.chromaKeyColor || '#00B140',
+                                  chromaKeyTolerance: c.effects.chromaKeyTolerance ?? 58,
+                                },
+                              }))
+                            }
+                            className="accent-emerald-500"
+                          />
+                        </label>
+                        {selectedClip.effects.chromaKeyEnabled && (
+                          <div className="flex flex-col gap-2 bg-[#0B0D11] p-2 rounded-lg border border-[#222734]">
+                            <div className="flex items-center justify-between">
+                              <span className="text-slate-400">Key Color</span>
+                              <input
+                                type="color"
+                                value={selectedClip.effects.chromaKeyColor || '#00B140'}
+                                onChange={(e) =>
+                                  updateSelectedClip((c) => ({
+                                    ...c,
+                                    effects: { ...c.effects, chromaKeyColor: e.target.value },
+                                  }))
+                                }
+                                className="w-10 h-6 bg-transparent border border-[#252B3B] rounded"
+                              />
+                            </div>
+                            <div>
+                              <div className="flex justify-between text-slate-400 mb-0.5">
+                                <span>Tolerance</span>
+                                <span className="font-mono-tabular">
+                                  {selectedClip.effects.chromaKeyTolerance ?? 58}
+                                </span>
+                              </div>
+                              <input
+                                type="range"
+                                min={15}
+                                max={140}
+                                value={selectedClip.effects.chromaKeyTolerance ?? 58}
+                                onChange={(e) =>
+                                  updateSelectedClip((c) => ({
+                                    ...c,
+                                    effects: { ...c.effects, chromaKeyTolerance: Number(e.target.value) },
+                                  }))
+                                }
+                                className="w-full accent-emerald-500"
+                              />
+                            </div>
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Custom .cube 3D LUT Importer */}
+                      <div className="pt-2.5 border-t border-[#222734] flex flex-col gap-2">
+                        <div className="flex items-center justify-between">
+                          <span className="font-medium text-slate-200">3D LUT (.cube)</span>
+                          {selectedClip.effects.lutName && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateSelectedClip((c) => ({
+                                  ...c,
+                                  effects: {
+                                    ...c.effects,
+                                    lutName: undefined,
+                                    lutSize: undefined,
+                                    lutData: undefined,
+                                  },
+                                }))
+                              }
+                              className="text-[11px] text-rose-400 hover:text-rose-300"
+                            >
+                              Clear
+                            </button>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => lutInputRef.current?.click()}
+                          className="py-1.5 px-2.5 rounded-lg bg-[#0B0D11] border border-[#252B3B] hover:border-emerald-500 text-emerald-400 font-medium text-left truncate"
+                        >
+                          {selectedClip.effects.lutName
+                            ? `LUT: ${selectedClip.effects.lutName}`
+                            : '+ Load .cube LUT File'}
+                        </button>
+                        <input
+                          ref={lutInputRef}
+                          type="file"
+                          accept=".cube"
+                          className="hidden"
+                          onChange={async (e) => {
+                            const f = e.target.files?.[0];
+                            if (!f) return;
+                            setLutError(null);
+                            try {
+                              const parsed = parseCubeLUT(await f.text());
+                              updateSelectedClip((c) => ({
+                                ...c,
+                                effects: {
+                                  ...c.effects,
+                                  lutName: parsed.title || f.name,
+                                  lutSize: parsed.size,
+                                  lutData: parsed.data,
+                                  lutIntensity: 100,
+                                },
+                              }));
+                            } catch (err: unknown) {
+                              setLutError(err instanceof Error ? err.message : 'Invalid LUT file.');
+                            }
+                          }}
+                        />
+                        {lutError && <div className="text-[11px] text-rose-400">{lutError}</div>}
+                        {selectedClip.effects.lutData && (
+                          <div>
+                            <div className="flex justify-between text-slate-400 mb-0.5">
+                              <span>LUT Intensity</span>
+                              <span className="font-mono-tabular">
+                                {selectedClip.effects.lutIntensity ?? 100}%
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              min={0}
+                              max={100}
+                              value={selectedClip.effects.lutIntensity ?? 100}
+                              onChange={(e) =>
+                                updateSelectedClip((c) => ({
+                                  ...c,
+                                  effects: { ...c.effects, lutIntensity: Number(e.target.value) },
+                                }))
+                              }
+                              className="w-full accent-emerald-500"
+                            />
+                          </div>
+                        )}
+                      </div>
                     </div>
                   )}
 
@@ -1212,6 +1562,22 @@ export const ProTimelineEditor: React.FC<ProTimelineEditorProps> = ({
                       >
                         {selectedClip.muted ? 'Unmute Clip' : 'Mute Clip'}
                       </button>
+
+                      <label className="flex items-center justify-between gap-2 pt-2 border-t border-[#222734] text-slate-300 cursor-pointer">
+                        <span>Auto-Duck Music Under Voice/SFX</span>
+                        <input
+                          type="checkbox"
+                          checked={project.autoConfig?.autoDuckMusic !== false}
+                          onChange={(e) =>
+                            onUpdateProject((prev) => ({
+                              ...prev,
+                              autoConfig: { ...prev.autoConfig, autoDuckMusic: e.target.checked },
+                              updatedAt: Date.now(),
+                            }))
+                          }
+                          className="accent-emerald-500"
+                        />
+                      </label>
                     </div>
                   )}
                 </div>
@@ -1230,11 +1596,14 @@ export const ProTimelineEditor: React.FC<ProTimelineEditorProps> = ({
             <span className="font-mono-tabular text-xs text-emerald-400">
               {formatTimecode(currentTime)}
             </span>
+            <span className="hidden xl:inline text-[11px] text-slate-500">
+              Space Play · J/K/L Scrub · S Split · Del Remove
+            </span>
           </div>
 
           {selectedClip && (
             <div className="hidden md:flex items-center gap-2 text-xs">
-              <span className="text-slate-400">Selected Trim:</span>
+              <span className="text-slate-400">Trim:</span>
               <button
                 type="button"
                 onClick={() =>
@@ -1262,36 +1631,23 @@ export const ProTimelineEditor: React.FC<ProTimelineEditorProps> = ({
               >
                 +0.5s
               </button>
-              <button
-                type="button"
-                onClick={() =>
-                  updateSelectedClip((c) => ({
-                    ...c,
-                    startSec: Math.max(0, Number((c.startSec - 0.5).toFixed(2))),
-                  }))
-                }
-                className="px-2 py-0.5 bg-[#1B202C] rounded text-slate-200 hover:bg-[#252D3D]"
-                title="Nudge Left"
-              >
-                ←
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  updateSelectedClip((c) => ({
-                    ...c,
-                    startSec: Number((c.startSec + 0.5).toFixed(2)),
-                  }))
-                }
-                className="px-2 py-0.5 bg-[#1B202C] rounded text-slate-200 hover:bg-[#252D3D]"
-                title="Nudge Right"
-              >
-                →
-              </button>
             </div>
           )}
 
           <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setSnapEnabled((v) => !v)}
+              title="Toggle Magnetic Snap to Playhead & Clips"
+              className={`px-2 py-1 rounded text-[11px] font-medium flex items-center gap-1 ${
+                snapEnabled
+                  ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              <Magnet className="w-3 h-3" />
+              <span className="hidden sm:inline">Snap</span>
+            </button>
             <button
               type="button"
               onClick={() => setPxPerSec((z) => Math.max(20, z - 12))}
@@ -1403,31 +1759,118 @@ export const ProTimelineEditor: React.FC<ProTimelineEditorProps> = ({
                             ? 'bg-amber-950/75 border-amber-500/50 text-amber-200'
                             : 'bg-[#1B2333] border-[#38445E] text-white';
 
-                    const mediaThumb = clip.mediaId ? mediaMap.get(clip.mediaId)?.thumbnailUrl : undefined;
+                    const mediaItem = clip.mediaId ? mediaMap.get(clip.mediaId) : undefined;
+                    const mediaThumb = mediaItem?.thumbnailUrl;
+                    const audioBars =
+                      clip.type === 'audio'
+                        ? (clip.audioTrackId
+                            ? [...BUILTIN_MUSIC_TRACKS, ...BUILTIN_SFX_TRACKS].find(
+                                (t) => t.id === clip.audioTrackId
+                              )?.waveform
+                            : mediaItem?.waveform) || [
+                            0.35, 0.72, 0.5, 0.9, 0.42, 0.68, 0.85, 0.3, 0.75, 0.58, 0.92, 0.45,
+                            0.65, 0.8, 0.4, 0.7,
+                          ]
+                        : null;
 
                     return (
-                      <button
+                      <div
                         key={clip.id}
-                        type="button"
-                        onClick={() => {
+                        role="button"
+                        tabIndex={0}
+                        onPointerDown={(e) => {
+                          if (tr.locked) return;
+                          e.stopPropagation();
                           setSelectedClipId(clip.id);
                           if (clip.type === 'text') setRightTab('text');
                           else if (clip.type === 'audio') setRightTab('audio');
+                          dragRef.current = {
+                            mode: 'move',
+                            clipId: clip.id,
+                            trackId: tr.id,
+                            startClientX: e.clientX,
+                            origStartSec: clip.startSec,
+                            origDurationSec: clip.durationSec,
+                            origTrimStartSec: clip.trimStartSec,
+                            recordedUndo: false,
+                          };
                         }}
                         style={{ left: leftPx, width: widthPx }}
-                        className={`absolute top-1.5 bottom-1.5 rounded-md border px-2 flex items-center gap-1.5 overflow-hidden text-left transition-shadow ${colorClass} ${
+                        className={`group absolute top-1.5 bottom-1.5 rounded-md border px-2 flex items-center gap-1.5 overflow-hidden text-left select-none ${
+                          tr.locked ? 'cursor-not-allowed opacity-70' : 'cursor-grab active:cursor-grabbing'
+                        } ${colorClass} ${
                           isSelected ? 'ring-2 ring-emerald-400 z-10' : 'hover:brightness-110'
                         }`}
                       >
+                        {/* Left Edge Trim Handle */}
+                        {!tr.locked && (
+                          <div
+                            onPointerDown={(e) => {
+                              e.stopPropagation();
+                              setSelectedClipId(clip.id);
+                              dragRef.current = {
+                                mode: 'trim_left',
+                                clipId: clip.id,
+                                trackId: tr.id,
+                                startClientX: e.clientX,
+                                origStartSec: clip.startSec,
+                                origDurationSec: clip.durationSec,
+                                origTrimStartSec: clip.trimStartSec,
+                                recordedUndo: false,
+                              };
+                            }}
+                            title="Drag to trim clip start"
+                            className="absolute left-0 top-0 bottom-0 w-2 cursor-ew-resize hover:bg-emerald-400/60 z-20"
+                          />
+                        )}
+
+                        {/* Live Audio Waveform Bars */}
+                        {audioBars && (
+                          <div className="absolute inset-0 px-2 flex items-end gap-[2px] opacity-35 pointer-events-none">
+                            {audioBars.map((amp, bi) => (
+                              <span
+                                key={bi}
+                                style={{ height: `${Math.max(14, Math.round(amp * 82))}%` }}
+                                className="flex-1 bg-emerald-400 rounded-t-[1px]"
+                              />
+                            ))}
+                          </div>
+                        )}
+
                         {mediaThumb && (
                           <img
                             src={mediaThumb}
                             alt=""
-                            className="w-7 h-7 rounded-sm object-cover shrink-0"
+                            draggable={false}
+                            className="w-7 h-7 rounded-sm object-cover shrink-0 relative z-10"
                           />
                         )}
-                        <span className="text-[11px] font-medium truncate">{clip.label}</span>
-                      </button>
+                        <span className="text-[11px] font-medium truncate relative z-10">
+                          {clip.label}
+                        </span>
+
+                        {/* Right Edge Trim Handle */}
+                        {!tr.locked && (
+                          <div
+                            onPointerDown={(e) => {
+                              e.stopPropagation();
+                              setSelectedClipId(clip.id);
+                              dragRef.current = {
+                                mode: 'trim_right',
+                                clipId: clip.id,
+                                trackId: tr.id,
+                                startClientX: e.clientX,
+                                origStartSec: clip.startSec,
+                                origDurationSec: clip.durationSec,
+                                origTrimStartSec: clip.trimStartSec,
+                                recordedUndo: false,
+                              };
+                            }}
+                            title="Drag to trim clip end"
+                            className="absolute right-0 top-0 bottom-0 w-2 cursor-ew-resize hover:bg-emerald-400/60 z-20"
+                          />
+                        )}
+                      </div>
                     );
                   })}
                 </div>

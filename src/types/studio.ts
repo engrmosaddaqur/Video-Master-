@@ -81,6 +81,13 @@ export interface VisualEffectConfig {
   filmGrain: number; // 0 to 100
   glow: number; // 0 to 100
   sharpen: number; // 0 to 100
+  chromaKeyEnabled?: boolean;
+  chromaKeyColor?: string;
+  chromaKeyTolerance?: number; // 10 to 140
+  lutName?: string;
+  lutSize?: number;
+  lutData?: number[]; // flattened RGB triplets length = lutSize^3 * 3
+  lutIntensity?: number; // 0 to 100
 }
 
 export interface Keyframe {
@@ -148,6 +155,9 @@ export interface MediaItem {
   mimeType: string;
   url: string;
   thumbnailUrl?: string;
+  proxyUrl?: string;
+  cloudUrl?: string;
+  waveform?: number[];
   width?: number;
   height?: number;
   durationSec?: number;
@@ -204,7 +214,9 @@ export interface TimelineClip {
   effects: VisualEffectConfig;
   textConfig?: TextStyleConfig;
   overlayKind?: OverlayKind;
+  stickerEmoji?: string;
   audioTrackId?: string; // built-in music or sfx id
+  autoDuck?: boolean;
   keyframes: Keyframe[];
 }
 
@@ -234,6 +246,7 @@ export interface AutoStudioConfig {
   musicTrackId: string;
   musicVolume: number;
   sfxEnabled: boolean;
+  autoDuckMusic?: boolean;
   showIntro: boolean;
   showOutro: boolean;
   watermarkText: string;
@@ -261,8 +274,18 @@ export interface ProjectData {
   thumbnailDataUrl?: string;
 }
 
+export interface BrandKit {
+  id: string;
+  name: string;
+  watermarkText: string;
+  accentColor: string;
+  fontFamily: string;
+  logoPosition: 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right';
+  updatedAt: number;
+}
+
 export type ExportResolution = '480p' | '720p' | '1080p' | '1440p' | '2160p';
-export type ExportFormat = 'mp4-h264' | 'mp4-h265' | 'mov' | 'webm';
+export type ExportFormat = 'mp4-h264' | 'mp4-h265' | 'mov' | 'webm' | 'gif';
 export type ExportQualityPreset = 'draft' | 'standard' | 'high' | 'master';
 
 export interface ExportProfile {

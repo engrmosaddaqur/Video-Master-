@@ -11,6 +11,22 @@ import {
   VisualEffectConfig,
 } from '../types/studio';
 import { TEMPLATE_LIBRARY } from '../data/templates';
+import { applyChromaAndLutToImageData } from './lut';
+
+let fxBufferCanvas: HTMLCanvasElement | null = null;
+function getFxBufferCanvas(w: number, h: number): HTMLCanvasElement | null {
+  if (typeof document === 'undefined') return null;
+  if (!fxBufferCanvas) {
+    fxBufferCanvas = document.createElement('canvas');
+  }
+  const targetW = Math.max(2, Math.min(640, Math.round(w)));
+  const targetH = Math.max(2, Math.min(640, Math.round(h)));
+  if (fxBufferCanvas.width !== targetW || fxBufferCanvas.height !== targetH) {
+    fxBufferCanvas.width = targetW;
+    fxBufferCanvas.height = targetH;
+  }
+  return fxBufferCanvas;
+}
 
 export function getAspectDimensions(
   aspect: AspectRatio,
@@ -85,6 +101,7 @@ export function createDefaultAutoConfig(template: VideoTemplate): AutoStudioConf
     musicTrackId: template.musicTrackId,
     musicVolume: 0.75,
     sfxEnabled: true,
+    autoDuckMusic: true,
     showIntro: true,
     showOutro: true,
     watermarkText: 'VIDEO MASTER',
@@ -424,13 +441,43 @@ export function syncVideoElementsAtTime(
   }
 }
 
+export function splitClipAtTime(
+  clips: TimelineClip[],
+  clipId: string,
+  timeSec: number
+): { clips: TimelineClip[]; newClipId: string | null } {
+  const target = clips.find((c) => c.id === clipId);
+  if (!target) return { clips, newClipId: null };
+  if (timeSec <= target.startSec + 0.25 || timeSec >= target.startSec + target.durationSec - 0.25) {
+    return { clips, newClipId: null };
+  }
+  const splitOffset = timeSec - target.startSec;
+  const firstPart: TimelineClip = {
+    ...target,
+    durationSec: Number(splitOffset.toFixed(2)),
+  };
+  const newClipId = `clip_${crypto.randomUUID()}`;
+  const secondPart: TimelineClip = {
+    ...target,
+    id: newClipId,
+    startSec: Number(timeSec.toFixed(2)),
+    durationSec: Number((target.durationSec - splitOffset).toFixed(2)),
+    trimStartSec: Number((target.trimStartSec + splitOffset * target.speed).toFixed(2)),
+  };
+  return {
+    clips: clips.flatMap((c) => (c.id === clipId ? [firstPart, secondPart] : [c])),
+    newClipId,
+  };
+}
+
 export function renderProjectFrame(
   ctx: CanvasRenderingContext2D,
   width: number,
   height: number,
   project: ProjectData,
   mediaMap: Map<string, MediaItem>,
-  timeSec: number
+  timeSec: number,
+  useProxy = false
 ) {
   const template =
     TEMPLATE_LIBRARY.find((t) => t.id === project.templateId) || TEMPLATE_LIBRARY[0];
@@ -469,8 +516,8 @@ export function renderProjectFrame(
     const pIdx = allVisuals.findIndex((c) => c.id === primary.id);
     const secondary = allVisuals[(pIdx + 1) % allVisuals.length] || primary;
 
-    drawClipIntoRect(ctx, primary, mediaMap, timeSec, 0, 0, width / 2 - 3, height, project.autoConfig?.imageScaleMode || 'cover');
-    drawClipIntoRect(ctx, secondary, mediaMap, timeSec, width / 2 + 3, 0, width / 2 - 3, height, project.autoConfig?.imageScaleMode || 'cover', true);
+    drawClipIntoRect(ctx, primary, mediaMap, timeSec, 0, 0, width / 2 - 3, height, project.autoConfig?.imageScaleMode || 'cover', false, useProxy);
+    drawClipIntoRect(ctx, secondary, mediaMap, timeSec, width / 2 + 3, 0, width / 2 - 3, height, project.autoConfig?.imageScaleMode || 'cover', true, useProxy);
   } else if (layoutMode === 'grid_4') {
     const allVisuals = project.clips.filter((c) => c.type === 'image' || c.type === 'video');
     const primary = visualClips[0];
@@ -485,7 +532,7 @@ export function renderProjectFrame(
     ];
     cells.forEach((cell) => {
       if (cell.clip) {
-        drawClipIntoRect(ctx, cell.clip, mediaMap, timeSec, cell.x, cell.y, hw, hh, 'cover', cell.clip.id !== primary.id);
+        drawClipIntoRect(ctx, cell.clip, mediaMap, timeSec, cell.x, cell.y, hw, hh, 'cover', cell.clip.id !== primary.id, useProxy);
       }
     });
   } else {
@@ -499,10 +546,10 @@ export function renderProjectFrame(
         ctx.strokeStyle = '#FFFFFF';
         ctx.lineWidth = Math.max(2, width * 0.003);
         ctx.strokeRect(px, py, pipW, pipH);
-        drawClipIntoRect(ctx, clip, mediaMap, timeSec, px, py, pipW, pipH, 'cover');
+        drawClipIntoRect(ctx, clip, mediaMap, timeSec, px, py, pipW, pipH, 'cover', false, useProxy);
         ctx.restore();
       } else {
-        drawClipIntoRect(ctx, clip, mediaMap, timeSec, 0, 0, width, height, project.autoConfig?.imageScaleMode || 'cover');
+        drawClipIntoRect(ctx, clip, mediaMap, timeSec, 0, 0, width, height, project.autoConfig?.imageScaleMode || 'cover', false, useProxy);
       }
     });
 
@@ -526,7 +573,11 @@ export function renderProjectFrame(
       timeSec <= c.startSec + c.durationSec
   );
   overlayClips.forEach((ov) => {
-    drawOverlayFX(ctx, width, height, ov.overlayKind || 'none', timeSec, ov.opacity, template.accentColor);
+    if (ov.stickerEmoji) {
+      drawStickerOverlay(ctx, width, height, ov, timeSec);
+    } else {
+      drawOverlayFX(ctx, width, height, ov.overlayKind || 'none', timeSec, ov.opacity, template.accentColor);
+    }
   });
 
   // 4. Text / Subtitle / Lower-Third Clips
@@ -575,7 +626,8 @@ function drawClipIntoRect(
   rw: number,
   rh: number,
   scaleMode: 'cover' | 'contain',
-  forceStaticTime = false
+  forceStaticTime = false,
+  useProxy = false
 ) {
   const media = clip.mediaId ? mediaMap.get(clip.mediaId) : undefined;
   if (!media) return;
@@ -585,7 +637,8 @@ function drawClipIntoRect(
   let srcH = 1080;
 
   if (clip.type === 'image') {
-    const img = getCachedImage(media.url);
+    const imgUrl = useProxy && media.proxyUrl ? media.proxyUrl : media.url;
+    const img = getCachedImage(imgUrl);
     if (!img) return;
     source = img;
     srcW = img.naturalWidth;
@@ -768,12 +821,34 @@ function drawClipIntoRect(
     (clip.flipV ? -1 : 1) * kfScale * motionScale * transScale
   );
 
+  // Optional Chroma Key / .cube 3D LUT offscreen pixel pass
+  let renderSource: CanvasImageSource = source;
+  const needsPixelFx =
+    Boolean(eff.chromaKeyEnabled) ||
+    Boolean(eff.lutData && eff.lutSize && eff.lutData.length >= eff.lutSize ** 3 * 3);
+
+  if (needsPixelFx) {
+    const aspect = srcW / Math.max(1, srcH);
+    const fxW = aspect >= 1 ? 480 : Math.max(120, Math.round(480 * aspect));
+    const fxH = aspect >= 1 ? Math.max(120, Math.round(480 / aspect)) : 480;
+    const fxCanvas = getFxBufferCanvas(fxW, fxH);
+    const fxCtx = fxCanvas?.getContext('2d', { willReadFrequently: true });
+    if (fxCanvas && fxCtx) {
+      fxCtx.clearRect(0, 0, fxCanvas.width, fxCanvas.height);
+      fxCtx.drawImage(source, 0, 0, fxCanvas.width, fxCanvas.height);
+      const imgData = fxCtx.getImageData(0, 0, fxCanvas.width, fxCanvas.height);
+      applyChromaAndLutToImageData(imgData, eff);
+      fxCtx.putImageData(imgData, 0, 0);
+      renderSource = fxCanvas;
+    }
+  }
+
   // Glitch offset slice
   if (inTrans && clip.transitionIn === 'glitch' && tp < 0.8) {
     const jitter = Math.sin(localT * 90) * rw * 0.04;
-    ctx.drawImage(source, -drawW / 2 + jitter, -drawH / 2, drawW, drawH);
+    ctx.drawImage(renderSource, -drawW / 2 + jitter, -drawH / 2, drawW, drawH);
   } else {
-    ctx.drawImage(source, -drawW / 2, -drawH / 2, drawW, drawH);
+    ctx.drawImage(renderSource, -drawW / 2, -drawH / 2, drawW, drawH);
   }
 
   ctx.filter = 'none';
@@ -883,6 +958,39 @@ function drawOverlayFX(
     ctx.strokeRect(18, 18, w - 36, h - 36);
   }
 
+  ctx.restore();
+}
+
+function drawStickerOverlay(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  clip: TimelineClip,
+  timeSec: number
+) {
+  const emoji = clip.stickerEmoji;
+  if (!emoji) return;
+  const localT = Math.max(0, timeSec - clip.startSec);
+  const fadeIn = Math.min(1, localT / Math.max(0.05, clip.fadeInSec || 0.25));
+  const fadeOut = Math.min(
+    1,
+    Math.max(0, clip.startSec + clip.durationSec - timeSec) / Math.max(0.05, clip.fadeOutSec || 0.25)
+  );
+  const bob = 1 + Math.sin(localT * 4) * 0.06;
+  const baseSize = Math.max(36, Math.round(Math.min(w, h) * 0.14 * clip.transform.scale * bob));
+  const cx = w / 2 + (clip.transform.x / 100) * w;
+  const cy = h / 2 + (clip.transform.y / 100) * h;
+
+  ctx.save();
+  ctx.globalAlpha = Math.max(0, Math.min(1, clip.opacity * Math.min(fadeIn, fadeOut)));
+  ctx.translate(cx, cy);
+  ctx.rotate((clip.transform.rotation * Math.PI) / 180);
+  ctx.font = `${baseSize}px "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.shadowColor = 'rgba(0,0,0,0.45)';
+  ctx.shadowBlur = 12;
+  ctx.fillText(emoji, 0, 0);
   ctx.restore();
 }
 

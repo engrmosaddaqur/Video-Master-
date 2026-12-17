@@ -180,11 +180,16 @@ export async function importMediaFiles(files: FileList | File[]): Promise<MediaI
     let durationSec: number | undefined;
     let thumbnailUrl: string | undefined = type === 'image' ? url : undefined;
 
+    let proxyUrl: string | undefined;
+
     if (type === 'image') {
       try {
         const dims = await probeImageDimensions(url);
         width = dims.width;
         height = dims.height;
+        if (dims.width > 1280 || dims.height > 1280) {
+          proxyUrl = await createImageProxy(url, dims.width, dims.height);
+        }
       } catch {
         width = 1920;
         height = 1080;
@@ -203,11 +208,15 @@ export async function importMediaFiles(files: FileList | File[]): Promise<MediaI
       }
     } else if (type === 'audio') {
       try {
-        durationSec = await probeAudioDuration(url);
+        const audioMeta = await probeAudioMetadata(url);
+        durationSec = audioMeta.durationSec;
       } catch {
         durationSec = 30;
       }
     }
+
+    const waveform =
+      type === 'audio' ? await extractAudioWaveformBars(url).catch(() => undefined) : undefined;
 
     const item: MediaItem = {
       id: `media_${crypto.randomUUID()}`,
@@ -216,6 +225,8 @@ export async function importMediaFiles(files: FileList | File[]): Promise<MediaI
       mimeType: mime || `${type}/${ext}`,
       url,
       thumbnailUrl,
+      proxyUrl,
+      waveform,
       width,
       height,
       durationSec,
@@ -231,6 +242,34 @@ export async function importMediaFiles(files: FileList | File[]): Promise<MediaI
   }
 
   return imported;
+}
+
+function createImageProxy(url: string, origW: number, origH: number): Promise<string | undefined> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const maxSide = 854;
+        const scale = Math.min(1, maxSide / Math.max(origW, origH));
+        const pw = Math.max(2, Math.round(origW * scale));
+        const ph = Math.max(2, Math.round(origH * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = pw;
+        canvas.height = ph;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(undefined);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, pw, ph);
+        resolve(canvas.toDataURL('image/jpeg', 0.8));
+      } catch {
+        resolve(undefined);
+      }
+    };
+    img.onerror = () => resolve(undefined);
+    img.src = url;
+  });
 }
 
 function probeImageDimensions(url: string): Promise<{ width: number; height: number }> {
@@ -280,14 +319,47 @@ function probeVideoMetadata(
   });
 }
 
-function probeAudioDuration(url: string): Promise<number> {
+function probeAudioMetadata(url: string): Promise<{ durationSec: number }> {
   return new Promise((resolve, reject) => {
     const audio = document.createElement('audio');
     audio.preload = 'metadata';
     audio.onloadedmetadata = () => {
-      resolve(Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 30);
+      resolve({
+        durationSec: Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 30,
+      });
     };
     audio.onerror = reject;
     audio.src = url;
   });
+}
+
+async function extractAudioWaveformBars(url: string, bars = 32): Promise<number[] | undefined> {
+  if (typeof AudioContext === 'undefined') return undefined;
+  const ctx = new AudioContext();
+  try {
+    const resp = await fetch(url);
+    const buf = await resp.arrayBuffer();
+    const audioBuf = await ctx.decodeAudioData(buf);
+    const ch = audioBuf.getChannelData(0);
+    const step = Math.max(1, Math.floor(ch.length / bars));
+    const out: number[] = [];
+    let maxPeak = 0.01;
+    for (let i = 0; i < bars; i++) {
+      const start = i * step;
+      const end = Math.min(ch.length, start + step);
+      let peak = 0;
+      const stride = Math.max(1, Math.floor((end - start) / 40));
+      for (let j = start; j < end; j += stride) {
+        const v = Math.abs(ch[j]);
+        if (v > peak) peak = v;
+      }
+      if (peak > maxPeak) maxPeak = peak;
+      out.push(peak);
+    }
+    return out.map((v) => Math.max(0.12, Math.min(1, Number((v / maxPeak).toFixed(2)))));
+  } catch {
+    return undefined;
+  } finally {
+    ctx.close().catch(() => {});
+  }
 }

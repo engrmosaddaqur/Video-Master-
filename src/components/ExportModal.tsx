@@ -7,6 +7,7 @@ import {
   History,
   Share2,
   X,
+  Zap,
 } from 'lucide-react';
 import {
   AspectRatio,
@@ -18,8 +19,14 @@ import {
   MediaItem,
   ProjectData,
 } from '../types/studio';
-import { estimateFileSizeMB, exportProjectVideo, ExportProgress } from '../engine/exporter';
+import {
+  estimateFileSizeMB,
+  exportProjectTurbo,
+  exportProjectVideo,
+  ExportProgress,
+} from '../engine/exporter';
 import { getAspectDimensions } from '../engine/compositor';
+import { extractSubtitleClips, generateSRT, generateVTT } from '../engine/subtitles';
 
 interface ExportModalProps {
   isOpen: boolean;
@@ -52,6 +59,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     audioBitrateKbps: 192,
   });
 
+  const [turboMode, setTurboMode] = useState(true);
   const [exporting, setExporting] = useState(false);
   const [progress, setProgress] = useState<ExportProgress | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -101,14 +109,28 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     const controller = new AbortController();
     abortRef.current = controller;
 
+    const canTurbo =
+      turboMode &&
+      ffmpegAvailable &&
+      profile.format !== 'webm' &&
+      !project.clips.some((c) => c.type === 'video' && c.mediaId);
+
     try {
-      const result = await exportProjectVideo(
-        project,
-        mediaMap,
-        profile,
-        (p) => setProgress(p),
-        controller.signal
-      );
+      const result = canTurbo
+        ? await exportProjectTurbo(
+            project,
+            mediaMap,
+            profile,
+            (p) => setProgress(p),
+            controller.signal
+          )
+        : await exportProjectVideo(
+            project,
+            mediaMap,
+            profile,
+            (p) => setProgress(p),
+            controller.signal
+          );
 
       const url = URL.createObjectURL(result.blob);
       setRenderedVideo({
@@ -143,6 +165,92 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         setErrorMsg('Export cancelled.');
       } else {
         setErrorMsg(err instanceof Error ? err.message : 'Export failed.');
+      }
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const subtitleClipsCount = extractSubtitleClips(project.clips).length;
+
+  const handleDownloadSubtitleFile = (kind: 'srt' | 'vtt') => {
+    const content = kind === 'srt' ? generateSRT(project.clips) : generateVTT(project.clips);
+    if (!content) return;
+    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    const safeBase = profile.fileName.replace(/\s+/g, '_') || 'VIDEO_MASTER_subtitles';
+    a.href = url;
+    a.download = `${safeBase}.${kind}`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleBatchMultiAspectExport = async () => {
+    setErrorMsg(null);
+    setRenderedVideo(null);
+    setExporting(true);
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    const batchRatios: AspectRatio[] = ['16:9', '9:16', '1:1'];
+    const canTurbo =
+      turboMode &&
+      ffmpegAvailable &&
+      profile.format !== 'webm' &&
+      !project.clips.some((c) => c.type === 'video' && c.mediaId);
+
+    try {
+      for (let i = 0; i < batchRatios.length; i++) {
+        const ratio = batchRatios[i];
+        const ratioTag = ratio.replace(':', 'x');
+        const ratioProfile: ExportProfile = {
+          ...profile,
+          aspectRatio: ratio,
+          fileName: `${profile.fileName || project.name}_${ratioTag}`,
+        };
+
+        const report = (p: ExportProgress) => {
+          setProgress({
+            ...p,
+            message: `[${i + 1}/3 · ${ratio}] ${p.message}`,
+          });
+        };
+
+        const result = canTurbo
+          ? await exportProjectTurbo(project, mediaMap, ratioProfile, report, controller.signal)
+          : await exportProjectVideo(project, mediaMap, ratioProfile, report, controller.signal);
+
+        const url = URL.createObjectURL(result.blob);
+        setRenderedVideo({ url, fileName: result.fileName, sizeBytes: result.blob.size });
+
+        onExportComplete({
+          id: `exp_${crypto.randomUUID()}`,
+          projectName: `${project.name} (${ratio})`,
+          fileName: result.fileName,
+          format: ratioProfile.format,
+          resolution: ratioProfile.resolution,
+          fps: ratioProfile.fps,
+          durationSec: project.durationSec,
+          fileSizeBytes: result.blob.size,
+          createdAt: Date.now(),
+          blobUrl: url,
+        });
+
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = result.fileName;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+      }
+    } catch (err: unknown) {
+      if ((err as Error).name === 'AbortError') {
+        setErrorMsg('Batch export cancelled.');
+      } else {
+        setErrorMsg(err instanceof Error ? err.message : 'Batch export failed.');
       }
     } finally {
       setExporting(false);
@@ -259,11 +367,19 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                     <CheckCircle2 className="w-4 h-4 shrink-0" />
                     <span className="truncate">{renderedVideo.fileName}</span>
                   </div>
-                  <video
-                    src={renderedVideo.url}
-                    controls
-                    className="w-full rounded-lg bg-black max-h-40 object-contain"
-                  />
+                  {renderedVideo.fileName.endsWith('.gif') ? (
+                    <img
+                      src={renderedVideo.url}
+                      alt={renderedVideo.fileName}
+                      className="w-full rounded-lg bg-black max-h-40 object-contain"
+                    />
+                  ) : (
+                    <video
+                      src={renderedVideo.url}
+                      controls
+                      className="w-full rounded-lg bg-black max-h-40 object-contain"
+                    />
+                  )}
                   <div className="flex items-center gap-2">
                     <a
                       href={renderedVideo.url}
@@ -319,6 +435,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                     <option value="mp4-h265">MP4 (H.265 / HEVC)</option>
                     <option value="mov">MOV (QuickTime)</option>
                     <option value="webm">WebM (VP9 / Opus)</option>
+                    <option value="gif">Animated GIF</option>
                   </select>
                 </div>
 
@@ -422,6 +539,28 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                 />
               </div>
 
+              {ffmpegAvailable && profile.format !== 'webm' && (
+                <label className="flex items-center justify-between gap-3 p-3 rounded-xl bg-[#0B0D11] border border-[#222734] cursor-pointer">
+                  <div className="flex items-center gap-2.5">
+                    <Zap className="w-4 h-4 text-amber-400 shrink-0" />
+                    <div>
+                      <div className="text-xs font-medium text-white">
+                        Turbo Offline Render (Faster than real-time)
+                      </div>
+                      <div className="text-[11px] text-slate-400">
+                        Direct frame-pipe & Offline Audio WAV muxing for photo/title projects
+                      </div>
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={turboMode}
+                    onChange={(e) => setTurboMode(e.target.checked)}
+                    className="accent-emerald-500 w-4 h-4"
+                  />
+                </label>
+              )}
+
               {/* Rendering Progress */}
               {exporting && progress && (
                 <div className="bg-[#0B0D11] border border-[#222734] rounded-xl p-3.5 flex flex-col gap-2">
@@ -440,7 +579,31 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                 </div>
               )}
 
-              <div className="flex items-center justify-end gap-2.5 pt-2">
+              {subtitleClipsCount > 0 && (
+                <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-[#0B0D11] border border-[#222734] text-xs">
+                  <span className="text-slate-400">
+                    Subtitles & Titles ({subtitleClipsCount} cues)
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleDownloadSubtitleFile('srt')}
+                      className="px-2.5 py-1 bg-[#1A1E28] hover:bg-[#232938] text-emerald-400 font-medium rounded-md border border-[#2A3142]"
+                    >
+                      Download .SRT
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDownloadSubtitleFile('vtt')}
+                      className="px-2.5 py-1 bg-[#1A1E28] hover:bg-[#232938] text-emerald-400 font-medium rounded-md border border-[#2A3142]"
+                    >
+                      Download .VTT
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-end gap-2.5 pt-2">
                 {exporting ? (
                   <button
                     type="button"
@@ -460,11 +623,19 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                     </button>
                     <button
                       type="button"
+                      onClick={handleBatchMultiAspectExport}
+                      title="Export 16:9 Landscape, 9:16 Reels, and 1:1 Square sequentially"
+                      className="px-3.5 py-2.5 bg-[#1B212E] hover:bg-[#242C3D] text-emerald-400 text-xs font-semibold rounded-lg border border-[#2B3346] whitespace-nowrap shrink-0"
+                    >
+                      Batch 16:9 + 9:16 + 1:1
+                    </button>
+                    <button
+                      type="button"
                       onClick={handleStartExport}
                       className="px-5 py-2.5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold rounded-lg transition-colors flex items-center gap-2 whitespace-nowrap shrink-0"
                     >
                       <Download className="w-4 h-4" />
-                      <span>Render & Export Video</span>
+                      <span>Render & Export</span>
                     </button>
                   </>
                 )}

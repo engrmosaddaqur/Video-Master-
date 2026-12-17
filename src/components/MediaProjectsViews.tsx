@@ -1,13 +1,17 @@
 import React, { useRef, useState } from 'react';
 import {
   Camera,
+  CheckCircle2,
+  Cloud,
   Copy,
   Download,
   Film,
   FolderOpen,
   Heart,
   Image as ImageIcon,
+  LogOut,
   Music,
+  Palette,
   Play,
   Plus,
   Sparkles,
@@ -15,7 +19,7 @@ import {
   Upload,
   Wand2,
 } from 'lucide-react';
-import { MediaItem, ProjectData, StudioView, VideoTemplate } from '../types/studio';
+import { BrandKit, MediaItem, ProjectData, StudioView, VideoTemplate } from '../types/studio';
 import { TEMPLATE_LIBRARY } from '../data/templates';
 
 interface HomeDashboardProps {
@@ -186,18 +190,24 @@ export const HomeDashboardView: React.FC<HomeDashboardProps> = ({
 
 interface MediaLibraryViewProps {
   mediaLibrary: MediaItem[];
+  cloudSignedIn?: boolean;
   onImportFiles: (files: FileList | File[]) => Promise<MediaItem[]>;
   onToggleFavorite: (id: string) => void;
   onDeleteMedia: (id: string) => void;
+  onUploadMediaToCloud?: (item: MediaItem) => Promise<void>;
 }
 
 export const MediaLibraryView: React.FC<MediaLibraryViewProps> = ({
   mediaLibrary,
+  cloudSignedIn,
   onImportFiles,
   onToggleFavorite,
   onDeleteMedia,
+  onUploadMediaToCloud,
 }) => {
   const [filter, setFilter] = useState<'all' | 'image' | 'video' | 'audio' | 'favorites'>('all');
+  const [uploadingId, setUploadingId] = useState<string | null>(null);
+  const [cloudError, setCloudError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -282,6 +292,12 @@ export const MediaLibraryView: React.FC<MediaLibraryViewProps> = ({
         ))}
       </div>
 
+      {cloudError && (
+        <div className="px-3.5 py-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-300">
+          {cloudError}
+        </div>
+      )}
+
       <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3.5">
         {filtered.map((item) => (
           <div
@@ -313,9 +329,17 @@ export const MediaLibraryView: React.FC<MediaLibraryViewProps> = ({
                   className={`w-3.5 h-3.5 ${item.isFavorite ? 'fill-rose-500 text-rose-500' : ''}`}
                 />
               </button>
+              {item.cloudUrl && (
+                <span
+                  title="Backed up to Firebase Storage"
+                  className="absolute top-1.5 left-1.5 p-1 rounded-md bg-emerald-500/90 text-slate-950"
+                >
+                  <CheckCircle2 className="w-3 h-3" />
+                </span>
+              )}
             </div>
 
-            <div className="p-2.5 flex items-center justify-between gap-2">
+            <div className="p-2.5 flex items-center justify-between gap-1.5">
               <div className="min-w-0">
                 <div className="text-xs font-medium text-white truncate">{item.name}</div>
                 <div className="text-[10px] text-slate-400 font-mono-tabular mt-0.5">
@@ -323,14 +347,41 @@ export const MediaLibraryView: React.FC<MediaLibraryViewProps> = ({
                 </div>
               </div>
               {!item.isBuiltIn && (
-                <button
-                  type="button"
-                  onClick={() => onDeleteMedia(item.id)}
-                  className="p-1 text-slate-400 hover:text-rose-400 shrink-0"
-                  title="Delete Asset"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
+                <div className="flex items-center gap-0.5 shrink-0">
+                  {cloudSignedIn && onUploadMediaToCloud && !item.cloudUrl && (
+                    <button
+                      type="button"
+                      disabled={uploadingId === item.id}
+                      onClick={async () => {
+                        setCloudError(null);
+                        setUploadingId(item.id);
+                        try {
+                          await onUploadMediaToCloud(item);
+                        } catch (err: unknown) {
+                          setCloudError(
+                            err instanceof Error
+                              ? err.message
+                              : 'Cloud upload failed. Ensure Firebase Storage is enabled.'
+                          );
+                        } finally {
+                          setUploadingId(null);
+                        }
+                      }}
+                      className="p-1 text-slate-400 hover:text-emerald-400 disabled:opacity-40"
+                      title="Backup to Cloud Storage"
+                    >
+                      <Cloud className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => onDeleteMedia(item.id)}
+                    className="p-1 text-slate-400 hover:text-rose-400 shrink-0"
+                    title="Delete Asset"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               )}
             </div>
           </div>
@@ -343,6 +394,10 @@ export const MediaLibraryView: React.FC<MediaLibraryViewProps> = ({
 interface ProjectsManagerProps {
   projects: ProjectData[];
   currentProjectId: string;
+  cloudUserEmail?: string | null;
+  cloudSyncing?: boolean;
+  onSignInGoogle?: () => void;
+  onSyncNow?: () => void;
   onCreateNew: () => void;
   onOpenProject: (proj: ProjectData) => void;
   onDuplicateProject: (proj: ProjectData) => void;
@@ -354,6 +409,10 @@ interface ProjectsManagerProps {
 export const ProjectsManagerView: React.FC<ProjectsManagerProps> = ({
   projects,
   currentProjectId,
+  cloudUserEmail,
+  cloudSyncing,
+  onSignInGoogle,
+  onSyncNow,
   onCreateNew,
   onOpenProject,
   onDuplicateProject,
@@ -380,14 +439,39 @@ export const ProjectsManagerView: React.FC<ProjectsManagerProps> = ({
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
-            Projects & Autosave Recovery
+            Projects & Cloud Sync
           </h1>
           <p className="text-sm text-slate-400 mt-0.5">
-            Save, reopen, duplicate, or export `.vmproj.json` project timelines locally
+            {cloudUserEmail
+              ? `Signed in as ${cloudUserEmail} · Synced with Firestore & local IndexedDB`
+              : 'Save locally or sign in with Google to sync projects across Android & Windows'}
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {cloudUserEmail ? (
+            <button
+              type="button"
+              onClick={onSyncNow}
+              disabled={cloudSyncing}
+              className="min-h-[42px] px-4 py-2 bg-[#1B202C] hover:bg-[#242B3B] text-emerald-400 text-xs font-semibold rounded-lg border border-[#2A3142] flex items-center gap-1.5"
+            >
+              <Cloud className="w-4 h-4" />
+              <span>{cloudSyncing ? 'Syncing...' : 'Sync Cloud'}</span>
+            </button>
+          ) : (
+            onSignInGoogle && (
+              <button
+                type="button"
+                onClick={onSignInGoogle}
+                className="min-h-[42px] px-4 py-2 bg-[#1B202C] hover:bg-[#242B3B] text-emerald-400 text-xs font-semibold rounded-lg border border-[#2A3142] flex items-center gap-1.5"
+              >
+                <Cloud className="w-4 h-4" />
+                <span>Connect Cloud Sync</span>
+              </button>
+            )
+          )}
+
           <button
             type="button"
             onClick={() => jsonInputRef.current?.click()}
@@ -535,12 +619,32 @@ export const ProjectsManagerView: React.FC<ProjectsManagerProps> = ({
 interface SettingsViewProps {
   ffmpegAvailable: boolean;
   aiAvailable: boolean;
+  cloudUserEmail?: string | null;
+  brandKits: BrandKit[];
+  onSaveBrandKit: (kit: BrandKit) => void;
+  onDeleteBrandKit: (id: string) => void;
+  onApplyBrandKit: (kit: BrandKit) => void;
+  onSignInGoogle?: () => void;
+  onSignOutGoogle?: () => void;
 }
 
 export const SettingsAndBlueprintView: React.FC<SettingsViewProps> = ({
   ffmpegAvailable,
   aiAvailable,
+  cloudUserEmail,
+  brandKits,
+  onSaveBrandKit,
+  onDeleteBrandKit,
+  onApplyBrandKit,
+  onSignInGoogle,
+  onSignOutGoogle,
 }) => {
+  const [kitName, setKitName] = useState('Studio Brand');
+  const [kitWatermark, setKitWatermark] = useState('VIDEO MASTER');
+  const [kitAccent, setKitAccent] = useState('#10B981');
+  const [kitFont, setKitFont] = useState('Plus Jakarta Sans');
+  const [kitPos, setKitPos] = useState<BrandKit['logoPosition']>('bottom-right');
+  const [appliedKitId, setAppliedKitId] = useState<string | null>(null);
   const downloadWorkflow = (filename: string, content: string) => {
     const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
     const url = URL.createObjectURL(blob);
@@ -551,62 +655,70 @@ export const SettingsAndBlueprintView: React.FC<SettingsViewProps> = ({
     URL.revokeObjectURL(url);
   };
 
-  const androidYml = `name: VIDEO MASTER Android CI
+  const androidYml = `name: Build Android APK & AAB
 on:
   push:
     branches: [main]
     tags: ['v*']
+  workflow_dispatch:
 jobs:
   build-android:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
-      - uses: subosito/flutter-action@v2
-        with:
-          flutter-version: '3.24.0'
-      - run: flutter pub get
-      - run: flutter analyze
-      - run: flutter test
-      - run: flutter build apk --release
-      - run: flutter build appbundle --release
+      - uses: android-actions/setup-android@v3
+      - run: npm ci && npm run build
+      - run: |
+          npm install --no-save @capacitor/core @capacitor/cli @capacitor/android
+          if [ ! -d android ]; then npx cap add android; fi
+          npx cap sync android
+      - working-directory: android
+        run: chmod +x gradlew && (./gradlew assembleRelease bundleRelease || ./gradlew assembleDebug)
       - uses: actions/upload-artifact@v4
         with:
           name: video-master-android
-          path: build/app/outputs/
+          path: |
+            android/app/build/outputs/apk/
+            android/app/build/outputs/bundle/
 `;
 
-  const windowsYml = `name: VIDEO MASTER Windows CI
+  const windowsYml = `name: Build Windows Desktop EXE
 on:
   push:
     branches: [main]
     tags: ['v*']
+  workflow_dispatch:
 jobs:
   build-windows:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
+      - uses: actions/setup-node@v4
         with:
-          flutter-version: '3.24.0'
-      - run: flutter config --enable-windows-desktop
-      - run: flutter pub get
-      - run: flutter test
-      - run: flutter build windows --release
+          node-version: '22'
+          cache: 'npm'
+      - run: npm ci && npm test && npm run build
+      - run: npx --yes electron-builder --win dir --x64 --config.appId=com.mosaddaq.videomaster --config.productName="VIDEO MASTER" --config.directories.output=release --config.extraMetadata.main=electron/main.cjs
+      - run: choco install innosetup -y && & "C:\\Program Files (x86)\\Inno Setup 6\\ISCC.exe" installer\\video-master.iss
       - uses: actions/upload-artifact@v4
         with:
-          name: video-master-windows-x64
-          path: build/windows/x64/runner/Release/
+          name: video-master-windows-exe
+          path: release/*.exe
 `;
 
   return (
     <div className="flex flex-col gap-5 max-w-4xl">
       <div>
         <h1 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
-          Studio Settings & Cross-Platform Build Blueprint
+          Studio Settings & Cross-Platform Packaging
         </h1>
         <p className="text-sm text-slate-400 mt-0.5">
           VIDEO MASTER v1.0 · Developer: Mosaddaq
@@ -618,31 +730,183 @@ jobs:
           <div className="text-xs text-slate-400">Video Rendering & Encoding</div>
           <div className="text-sm font-semibold text-white mt-1">
             {ffmpegAvailable
-              ? 'FFmpeg H.264 / H.265 / MOV Server Pipeline Active'
+              ? 'FFmpeg H.264 / H.265 / MOV & Turbo Render Active'
               : 'Browser WebM VP9/Opus Pipeline Active'}
           </div>
           <p className="text-xs text-slate-400 mt-1.5">
-            Real-time Canvas + Web Audio frame rendering with server-side FFmpeg MP4 transcoding.
+            Supports faster-than-real-time Offline Frame + Audio WAV muxing and real-time Canvas capture.
           </p>
         </div>
 
         <div className="bg-[#13161D] border border-[#222734] rounded-xl p-4">
-          <div className="text-xs text-slate-400">AI Video Assistant</div>
+          <div className="text-xs text-slate-400">AI Studio Engine</div>
           <div className="text-sm font-semibold text-white mt-1">
-            {aiAvailable ? 'Gemini Interactions API Connected' : 'Offline Mode (API Key Optional)'}
+            {aiAvailable ? 'Gemini Interactions, TTS & Transcribe Connected' : 'Offline Mode (API Key Optional)'}
           </div>
           <p className="text-xs text-slate-400 mt-1.5">
-            All template creation, multi-track editing, Audio Studio, and video export work 100% offline.
+            All template creation, Beat-Sync, multi-track editing, Audio Studio, and video export work 100% offline.
           </p>
         </div>
+
+        <div className="bg-[#13161D] border border-[#222734] rounded-xl p-4 sm:col-span-2 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <div className="text-xs text-slate-400">Firebase Authentication & Cloud Sync</div>
+            <div className="text-sm font-semibold text-white mt-1">
+              {cloudUserEmail ? `Connected: ${cloudUserEmail}` : 'Not Signed In (Local IndexedDB Only)'}
+            </div>
+            <p className="text-xs text-slate-400 mt-1">
+              Sign in with Google to synchronize projects securely across Android, Tablet, and Windows Desktop.
+            </p>
+          </div>
+          {cloudUserEmail ? (
+            <button
+              type="button"
+              onClick={onSignOutGoogle}
+              className="px-4 py-2 bg-[#1B202C] hover:bg-[#242B3B] text-slate-200 text-xs font-semibold rounded-lg border border-[#2A3142] flex items-center gap-1.5"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span>Sign Out</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={onSignInGoogle}
+              className="px-4 py-2 bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold rounded-lg flex items-center gap-1.5"
+            >
+              <Cloud className="w-3.5 h-3.5" />
+              <span>Sign In with Google</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Creator Brand Kits */}
+      <div className="bg-[#13161D] border border-[#222734] rounded-xl p-5 flex flex-col gap-4">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <Palette className="w-4 h-4 text-emerald-400" />
+            <h2 className="text-sm font-semibold text-white">Creator Brand Kits</h2>
+          </div>
+          <span className="text-xs text-slate-400">
+            {cloudUserEmail ? 'Synced to Firestore' : 'Saved Locally'}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-5 gap-2.5 text-xs">
+          <input
+            type="text"
+            value={kitName}
+            onChange={(e) => setKitName(e.target.value)}
+            placeholder="Kit Name"
+            className="bg-[#0B0D11] border border-[#252B3B] rounded-lg px-2.5 py-2 text-white"
+          />
+          <input
+            type="text"
+            value={kitWatermark}
+            onChange={(e) => setKitWatermark(e.target.value)}
+            placeholder="Watermark Text"
+            className="bg-[#0B0D11] border border-[#252B3B] rounded-lg px-2.5 py-2 text-white"
+          />
+          <select
+            value={kitFont}
+            onChange={(e) => setKitFont(e.target.value)}
+            className="bg-[#0B0D11] border border-[#252B3B] rounded-lg px-2.5 py-2 text-white"
+          >
+            <option value="Plus Jakarta Sans">Plus Jakarta Sans</option>
+            <option value="Noto Sans Bengali">Noto Sans Bengali</option>
+            <option value="Hind Siliguri">Hind Siliguri</option>
+            <option value="JetBrains Mono">JetBrains Mono</option>
+          </select>
+          <select
+            value={kitPos}
+            onChange={(e) => setKitPos(e.target.value as BrandKit['logoPosition'])}
+            className="bg-[#0B0D11] border border-[#252B3B] rounded-lg px-2.5 py-2 text-white"
+          >
+            <option value="bottom-right">Bottom Right</option>
+            <option value="bottom-left">Bottom Left</option>
+            <option value="top-right">Top Right</option>
+            <option value="top-left">Top Left</option>
+          </select>
+          <div className="flex items-center gap-2">
+            <input
+              type="color"
+              value={kitAccent}
+              onChange={(e) => setKitAccent(e.target.value)}
+              className="w-10 h-9 bg-[#0B0D11] border border-[#252B3B] rounded-lg"
+            />
+            <button
+              type="button"
+              onClick={() => {
+                if (!kitName.trim()) return;
+                onSaveBrandKit({
+                  id: `kit_${crypto.randomUUID()}`,
+                  name: kitName.trim(),
+                  watermarkText: kitWatermark.trim() || 'VIDEO MASTER',
+                  accentColor: kitAccent,
+                  fontFamily: kitFont,
+                  logoPosition: kitPos,
+                  updatedAt: Date.now(),
+                });
+              }}
+              className="flex-1 py-2 px-3 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold rounded-lg whitespace-nowrap"
+            >
+              + Save Kit
+            </button>
+          </div>
+        </div>
+
+        {brandKits.length > 0 && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            {brandKits.map((kit) => (
+              <div
+                key={kit.id}
+                className="p-3 bg-[#0B0D11] border border-[#222734] rounded-xl flex items-center justify-between gap-2"
+              >
+                <div className="min-w-0 flex items-center gap-2.5">
+                  <span
+                    className="w-4 h-4 rounded-sm shrink-0 border border-white/20"
+                    style={{ backgroundColor: kit.accentColor }}
+                  />
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-white truncate">{kit.name}</div>
+                    <div className="text-[11px] text-slate-400 truncate">
+                      {kit.watermarkText} · {kit.fontFamily} · {kit.logoPosition}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onApplyBrandKit(kit);
+                      setAppliedKitId(kit.id);
+                      window.setTimeout(() => setAppliedKitId(null), 2000);
+                    }}
+                    className="px-2.5 py-1 bg-[#1B202C] hover:bg-[#242B3B] text-emerald-400 text-xs font-medium rounded-md border border-[#2A3142]"
+                  >
+                    {appliedKitId === kit.id ? 'Applied' : 'Apply'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onDeleteBrandKit(kit.id)}
+                    className="p-1 text-slate-400 hover:text-rose-400"
+                    title="Delete Brand Kit"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       <div className="bg-[#13161D] border border-[#222734] rounded-xl p-5 flex flex-col gap-3">
         <h2 className="text-sm font-semibold text-white">
-          GitHub Actions Workflows (Android APK/AAB & Windows EXE)
+          Repository Build Targets & GitHub Actions CI/CD
         </h2>
         <p className="text-xs text-slate-400 leading-relaxed">
-          Download ready-to-commit CI/CD workflow files for building Android APK/AppBundle and Windows Desktop release packages via Flutter + GitHub Actions.
+          Included in this workspace: <code className="text-slate-200">capacitor.config.json</code> (Android APK/AAB), <code className="text-slate-200">electron/main.cjs</code> + <code className="text-slate-200">installer/video-master.iss</code> (Windows EXE), and <code className="text-slate-200">.github/workflows/</code> CI automation.
         </p>
         <div className="flex flex-wrap gap-2.5 pt-1">
           <button

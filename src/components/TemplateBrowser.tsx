@@ -1,31 +1,44 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   Check,
+  Download,
   Film,
   Image as ImageIcon,
   Play,
   Search,
   Sparkles,
+  Upload,
 } from 'lucide-react';
 import { SocialPlatform, TemplateCategory, VideoTemplate } from '../types/studio';
 import { TEMPLATE_CATEGORY_META, TEMPLATE_LIBRARY } from '../data/templates';
 
 interface TemplateBrowserProps {
   selectedTemplateId: string;
+  customTemplates: VideoTemplate[];
   onSelectTemplate: (template: VideoTemplate) => void;
+  onImportTemplatePack: (templates: VideoTemplate[]) => void;
 }
 
 export const TemplateBrowser: React.FC<TemplateBrowserProps> = ({
   selectedTemplateId,
+  customTemplates,
   onSelectTemplate,
+  onImportTemplatePack,
 }) => {
   const [category, setCategory] = useState<TemplateCategory | 'all'>('all');
   const [socialPlatform, setSocialPlatform] = useState<SocialPlatform | 'All'>('All');
   const [query, setQuery] = useState('');
+  const [packStatus, setPackStatus] = useState<string | null>(null);
+  const packInputRef = useRef<HTMLInputElement | null>(null);
+
+  const allTemplates = useMemo(
+    () => [...customTemplates, ...TEMPLATE_LIBRARY],
+    [customTemplates]
+  );
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return TEMPLATE_LIBRARY.filter((t) => {
+    return allTemplates.filter((t) => {
       if (category !== 'all' && t.category !== category) return false;
       if (category === 'social' && socialPlatform !== 'All' && t.platform !== socialPlatform) {
         return false;
@@ -37,7 +50,44 @@ export const TemplateBrowser: React.FC<TemplateBrowserProps> = ({
         t.description.toLowerCase().includes(q)
       );
     });
-  }, [category, socialPlatform, query]);
+  }, [allTemplates, category, socialPlatform, query]);
+
+  const handleExportStarterPack = () => {
+    const pack = {
+      packName: 'VIDEO MASTER Custom Template Pack v1',
+      version: '1.0.0',
+      templates: TEMPLATE_LIBRARY.slice(0, 6),
+    };
+    const blob = new Blob([JSON.stringify(pack, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'video_master_pack.vmpack.json';
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handlePackUpload = async (file: File) => {
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      const list = Array.isArray(parsed) ? parsed : parsed?.templates;
+      if (!Array.isArray(list) || list.length === 0) {
+        setPackStatus('Invalid .vmpack.json format.');
+        return;
+      }
+      const valid = list.filter((t) => t && t.id && t.name && t.category) as VideoTemplate[];
+      const stamped = valid.map((t) => ({
+        ...t,
+        id: `pack_${t.id}_${Date.now()}`,
+        subCategory: `${t.subCategory || 'Pack'} (Imported)`,
+      }));
+      onImportTemplatePack(stamped);
+      setPackStatus(`Imported ${stamped.length} templates from ${file.name}.`);
+    } catch {
+      setPackStatus('Could not parse template pack JSON.');
+    }
+  };
 
   return (
     <div className="flex flex-col gap-5">
@@ -48,21 +98,59 @@ export const TemplateBrowser: React.FC<TemplateBrowserProps> = ({
             Professional Template Library
           </h1>
           <p className="text-sm text-slate-400 mt-0.5">
-            {TEMPLATE_LIBRARY.length} production-ready compositions across 6 categories
+            {allTemplates.length} production-ready compositions across 6 categories
           </p>
         </div>
 
-        <div className="relative w-full md:w-72">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative w-full sm:w-64">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search templates..."
+              className="w-full bg-[#13161D] border border-[#252B3B] rounded-lg pl-9 pr-3 py-2 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-emerald-500"
+            />
+          </div>
+
+          <button
+            type="button"
+            onClick={() => packInputRef.current?.click()}
+            className="px-3 py-2 bg-[#13161D] hover:bg-[#1D222E] text-slate-200 text-xs font-medium rounded-lg border border-[#252B3B] flex items-center gap-1.5 whitespace-nowrap shrink-0"
+          >
+            <Upload className="w-3.5 h-3.5 text-emerald-400" />
+            <span>Import Pack</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleExportStarterPack}
+            className="px-3 py-2 bg-[#13161D] hover:bg-[#1D222E] text-slate-200 text-xs font-medium rounded-lg border border-[#252B3B] flex items-center gap-1.5 whitespace-nowrap shrink-0"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>Export Pack</span>
+          </button>
           <input
-            type="text"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search templates..."
-            className="w-full bg-[#13161D] border border-[#252B3B] rounded-lg pl-9 pr-3 py-2 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-emerald-500"
+            ref={packInputRef}
+            type="file"
+            accept=".json,.vmpack.json"
+            className="hidden"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) handlePackUpload(f);
+            }}
           />
         </div>
       </div>
+
+      {packStatus && (
+        <div className="px-3.5 py-2 bg-emerald-500/10 border border-emerald-500/30 rounded-lg text-xs text-emerald-300 flex items-center justify-between">
+          <span>{packStatus}</span>
+          <button type="button" onClick={() => setPackStatus(null)} className="text-slate-400 hover:text-white">
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {/* Category Filter Tabs */}
       <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
@@ -75,11 +163,11 @@ export const TemplateBrowser: React.FC<TemplateBrowserProps> = ({
               : 'bg-[#13161D] text-slate-300 border border-[#222734] hover:text-white'
           }`}
         >
-          All ({TEMPLATE_LIBRARY.length})
+          All ({allTemplates.length})
         </button>
 
         {TEMPLATE_CATEGORY_META.map((cat) => {
-          const count = TEMPLATE_LIBRARY.filter((t) => t.category === cat.id).length;
+          const count = allTemplates.filter((t) => t.category === cat.id).length;
           return (
             <button
               key={cat.id}

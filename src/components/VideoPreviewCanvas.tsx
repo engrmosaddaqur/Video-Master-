@@ -115,7 +115,30 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
       src.buffer = buffer;
       src.loop = clip.durationSec > buffer.duration;
       const gain = ctx.createGain();
-      gain.gain.value = Math.max(0, Math.min(1.5, clip.volume));
+      const baseVol = Math.max(0, Math.min(1.5, clip.volume));
+      gain.gain.setValueAtTime(baseVol, ctx.currentTime);
+
+      if (
+        clip.trackId === 'track_audio_music' &&
+        project.autoConfig?.autoDuckMusic !== false
+      ) {
+        const voiceClips = project.clips.filter(
+          (vc) => vc.type === 'audio' && !vc.muted && vc.trackId === 'track_audio_sfx'
+        );
+        for (const vc of voiceClips) {
+          const vs = Math.max(startOffsetSec, vc.startSec);
+          const ve = vc.startSec + vc.durationSec;
+          if (ve > startOffsetSec) {
+            const tStart = ctx.currentTime + Math.max(0, vs - startOffsetSec);
+            const tEnd = ctx.currentTime + Math.max(0, ve - startOffsetSec);
+            gain.gain.setValueAtTime(baseVol, Math.max(ctx.currentTime, tStart - 0.1));
+            gain.gain.linearRampToValueAtTime(baseVol * 0.35, tStart);
+            gain.gain.setValueAtTime(baseVol * 0.35, tEnd);
+            gain.gain.linearRampToValueAtTime(baseVol, tEnd + 0.15);
+          }
+        }
+      }
+
       src.connect(gain).connect(ctx.destination);
 
       const delay = Math.max(0, clip.startSec - startOffsetSec);
@@ -181,7 +204,15 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         const ctx = canvas.getContext('2d');
         if (ctx) {
           syncVideoElementsAtTime(project, mediaMap, t, isPlaying);
-          renderProjectFrame(ctx, dims.width, dims.height, project, mediaMap, t);
+          renderProjectFrame(
+            ctx,
+            dims.width,
+            dims.height,
+            project,
+            mediaMap,
+            t,
+            previewQuality === '480p'
+          );
         }
       }
 
