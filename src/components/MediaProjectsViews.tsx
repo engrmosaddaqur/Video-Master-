@@ -21,9 +21,11 @@ import {
 } from 'lucide-react';
 import { BrandKit, MediaItem, ProjectData, StudioView, VideoTemplate } from '../types/studio';
 import { TEMPLATE_LIBRARY } from '../data/templates';
+import { StudioLang, TRANSLATIONS } from '../i18n/translations';
 
 interface HomeDashboardProps {
   projects: ProjectData[];
+  lang?: StudioLang;
   onNavigate: (view: StudioView) => void;
   onSelectTemplateAndStart: (tpl: VideoTemplate) => void;
   onOpenProject: (proj: ProjectData) => void;
@@ -31,10 +33,12 @@ interface HomeDashboardProps {
 
 export const HomeDashboardView: React.FC<HomeDashboardProps> = ({
   projects,
+  lang = 'en',
   onNavigate,
   onSelectTemplateAndStart,
   onOpenProject,
 }) => {
+  const t = TRANSLATIONS[lang];
   const recommended = TEMPLATE_LIBRARY.filter((t) => t.isRecommended).slice(0, 4);
   const trending = TEMPLATE_LIBRARY.filter((t) => t.isTrending).slice(0, 4);
   const slideshow = TEMPLATE_LIBRARY.filter((t) => t.category === 'slideshow').slice(0, 4);
@@ -50,7 +54,7 @@ export const HomeDashboardView: React.FC<HomeDashboardProps> = ({
           onClick={onViewAll}
           className="text-xs font-medium text-emerald-400 hover:text-emerald-300"
         >
-          View all
+          {t.viewAll}
         </button>
       </div>
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
@@ -88,14 +92,12 @@ export const HomeDashboardView: React.FC<HomeDashboardProps> = ({
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch bg-[#13161D] border border-[#222734] rounded-2xl overflow-hidden">
         <div className="lg:col-span-7 p-6 sm:p-8 flex flex-col justify-between gap-5">
           <div className="max-w-xl">
-            <p className="text-xs font-medium text-emerald-400 mb-2">
-              VIDEO MASTER · Automatic & Professional Studio
-            </p>
+            <p className="text-xs font-medium text-emerald-400 mb-2">{t.heroEyebrow}</p>
             <h1 className="text-2xl sm:text-4xl font-bold text-white tracking-tight text-balance">
-              Create Videos. Instantly. Professionally.
+              {t.heroTitle}
             </h1>
             <p className="text-sm text-slate-400 mt-3 leading-relaxed">
-              Choose from {TEMPLATE_LIBRARY.length} customizable video templates, drop in photos or clips, pair royalty-free music and English or Bengali typography, and export real MP4 video files.
+              {t.heroSubtitle}
             </p>
           </div>
 
@@ -106,7 +108,7 @@ export const HomeDashboardView: React.FC<HomeDashboardProps> = ({
               className="min-h-[44px] px-5 py-2.5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold rounded-xl flex items-center gap-2 transition-colors whitespace-nowrap shrink-0"
             >
               <Wand2 className="w-4 h-4" />
-              <span>Quick Create Video</span>
+              <span>{t.quickCreate}</span>
             </button>
 
             <button
@@ -115,7 +117,7 @@ export const HomeDashboardView: React.FC<HomeDashboardProps> = ({
               className="min-h-[44px] px-4 py-2.5 bg-[#1B202C] hover:bg-[#232A3A] text-white text-xs font-semibold rounded-xl border border-[#2A3142] flex items-center gap-2 whitespace-nowrap shrink-0"
             >
               <Film className="w-4 h-4 text-emerald-400" />
-              <span>Pro Timeline Editor</span>
+              <span>{t.proEditor}</span>
             </button>
 
             <button
@@ -124,7 +126,7 @@ export const HomeDashboardView: React.FC<HomeDashboardProps> = ({
               className="min-h-[44px] px-4 py-2.5 bg-[#1B202C] hover:bg-[#232A3A] text-white text-xs font-semibold rounded-xl border border-[#2A3142] flex items-center gap-2 whitespace-nowrap shrink-0"
             >
               <Sparkles className="w-4 h-4 text-emerald-400" />
-              <span>AI Video Director</span>
+              <span>{t.aiDirector}</span>
             </button>
           </div>
         </div>
@@ -139,8 +141,10 @@ export const HomeDashboardView: React.FC<HomeDashboardProps> = ({
           <div className="absolute inset-0 bg-gradient-to-r from-[#13161D] via-transparent to-transparent hidden lg:block" />
           <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-transparent" />
           <div className="absolute bottom-4 left-4 right-4 flex items-center justify-between text-xs text-slate-200">
-            <span>{TEMPLATE_LIBRARY.length} Built-In Templates</span>
-            <span className="font-mono-tabular">480p – 4K Export</span>
+            <span>
+              {TEMPLATE_LIBRARY.length} {t.builtInTemplatesLabel}
+            </span>
+            <span className="font-mono-tabular">{t.exportRangeLabel}</span>
           </div>
         </div>
       </section>
@@ -149,13 +153,13 @@ export const HomeDashboardView: React.FC<HomeDashboardProps> = ({
       {projects.length > 0 && (
         <section className="flex flex-col gap-3">
           <div className="flex items-center justify-between">
-            <h2 className="text-base font-semibold text-white">Recent Projects</h2>
+            <h2 className="text-base font-semibold text-white">{t.recentProjects}</h2>
             <button
               type="button"
               onClick={() => onNavigate('projects')}
               className="text-xs font-medium text-emerald-400 hover:text-emerald-300"
             >
-              Manage all
+              {t.manageAll}
             </button>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
@@ -179,11 +183,11 @@ export const HomeDashboardView: React.FC<HomeDashboardProps> = ({
         </section>
       )}
 
-      {renderTemplateRow('Recommended Templates', recommended, () => onNavigate('templates'))}
-      {renderTemplateRow('Trending Video Styles', trending, () => onNavigate('templates'))}
-      {renderTemplateRow('Photo Slideshow', slideshow, () => onNavigate('templates'))}
-      {renderTemplateRow('Social Media Videos', social, () => onNavigate('templates'))}
-      {renderTemplateRow('Cinematic Videos', cinematic, () => onNavigate('templates'))}
+      {renderTemplateRow(t.recommendedTemplates, recommended, () => onNavigate('templates'))}
+      {renderTemplateRow(t.trendingStyles, trending, () => onNavigate('templates'))}
+      {renderTemplateRow(t.photoSlideshow, slideshow, () => onNavigate('templates'))}
+      {renderTemplateRow(t.socialMediaVideos, social, () => onNavigate('templates'))}
+      {renderTemplateRow(t.cinematicVideos, cinematic, () => onNavigate('templates'))}
     </div>
   );
 };
@@ -191,6 +195,7 @@ export const HomeDashboardView: React.FC<HomeDashboardProps> = ({
 interface MediaLibraryViewProps {
   mediaLibrary: MediaItem[];
   cloudSignedIn?: boolean;
+  lang?: StudioLang;
   onImportFiles: (files: FileList | File[]) => Promise<MediaItem[]>;
   onToggleFavorite: (id: string) => void;
   onDeleteMedia: (id: string) => void;
@@ -200,11 +205,13 @@ interface MediaLibraryViewProps {
 export const MediaLibraryView: React.FC<MediaLibraryViewProps> = ({
   mediaLibrary,
   cloudSignedIn,
+  lang = 'en',
   onImportFiles,
   onToggleFavorite,
   onDeleteMedia,
   onUploadMediaToCloud,
 }) => {
+  const t = TRANSLATIONS[lang];
   const [filter, setFilter] = useState<'all' | 'image' | 'video' | 'audio' | 'favorites'>('all');
   const [uploadingId, setUploadingId] = useState<string | null>(null);
   const [cloudError, setCloudError] = useState<string | null>(null);
@@ -221,10 +228,10 @@ export const MediaLibraryView: React.FC<MediaLibraryViewProps> = ({
     <div className="flex flex-col gap-5">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-xl sm:text-2xl font-bold text-white tracking-tight">Media Library</h1>
-          <p className="text-sm text-slate-400 mt-0.5">
-            Import JPG, PNG, WEBP, MP4, MOV, WEBM, MP3, WAV, AAC, M4A, and OGG assets locally
-          </p>
+          <h1 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
+            {t.mediaLibraryTitle}
+          </h1>
+          <p className="text-sm text-slate-400 mt-0.5">{t.mediaLibrarySubtitle}</p>
         </div>
 
         <div className="flex items-center gap-2">
@@ -234,7 +241,7 @@ export const MediaLibraryView: React.FC<MediaLibraryViewProps> = ({
             className="min-h-[42px] px-4 py-2 bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold rounded-lg flex items-center gap-1.5"
           >
             <Upload className="w-4 h-4" />
-            <span>Import Media</span>
+            <span>{t.importMediaBtn}</span>
           </button>
           <button
             type="button"
@@ -242,7 +249,7 @@ export const MediaLibraryView: React.FC<MediaLibraryViewProps> = ({
             className="min-h-[42px] px-3.5 py-2 bg-[#1B202C] hover:bg-[#242B3B] text-white text-xs font-semibold rounded-lg border border-[#2A3142] flex items-center gap-1.5"
           >
             <Camera className="w-4 h-4 text-emerald-400" />
-            <span>Capture</span>
+            <span>{t.captureBtn}</span>
           </button>
           <input
             ref={fileInputRef}
@@ -270,11 +277,11 @@ export const MediaLibraryView: React.FC<MediaLibraryViewProps> = ({
       <div className="flex items-center gap-1.5 overflow-x-auto">
         {(
           [
-            { id: 'all', label: `All (${mediaLibrary.length})` },
-            { id: 'image', label: 'Photos' },
-            { id: 'video', label: 'Videos' },
-            { id: 'audio', label: 'Audio' },
-            { id: 'favorites', label: 'Favorites' },
+            { id: 'all', label: `${t.filterAll} (${mediaLibrary.length})` },
+            { id: 'image', label: t.filterPhotos },
+            { id: 'video', label: t.filterVideos },
+            { id: 'audio', label: t.filterAudio },
+            { id: 'favorites', label: t.filterFavorites },
           ] as const
         ).map((tab) => (
           <button
@@ -396,6 +403,7 @@ interface ProjectsManagerProps {
   currentProjectId: string;
   cloudUserEmail?: string | null;
   cloudSyncing?: boolean;
+  lang?: StudioLang;
   onSignInGoogle?: () => void;
   onSyncNow?: () => void;
   onCreateNew: () => void;
@@ -411,6 +419,7 @@ export const ProjectsManagerView: React.FC<ProjectsManagerProps> = ({
   currentProjectId,
   cloudUserEmail,
   cloudSyncing,
+  lang = 'en',
   onSignInGoogle,
   onSyncNow,
   onCreateNew,
@@ -420,6 +429,7 @@ export const ProjectsManagerView: React.FC<ProjectsManagerProps> = ({
   onDeleteProject,
   onImportProjectJSON,
 }) => {
+  const t = TRANSLATIONS[lang];
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editName, setEditName] = useState('');
   const jsonInputRef = useRef<HTMLInputElement | null>(null);
@@ -439,12 +449,12 @@ export const ProjectsManagerView: React.FC<ProjectsManagerProps> = ({
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
-            Projects & Cloud Sync
+            {t.projectsTitle}
           </h1>
           <p className="text-sm text-slate-400 mt-0.5">
             {cloudUserEmail
-              ? `Signed in as ${cloudUserEmail} · Synced with Firestore & local IndexedDB`
-              : 'Save locally or sign in with Google to sync projects across Android & Windows'}
+              ? `${cloudUserEmail} · ${t.projectsCloudSubtitle}`
+              : t.projectsLocalSubtitle}
           </p>
         </div>
 
@@ -457,7 +467,7 @@ export const ProjectsManagerView: React.FC<ProjectsManagerProps> = ({
               className="min-h-[42px] px-4 py-2 bg-[#1B202C] hover:bg-[#242B3B] text-emerald-400 text-xs font-semibold rounded-lg border border-[#2A3142] flex items-center gap-1.5"
             >
               <Cloud className="w-4 h-4" />
-              <span>{cloudSyncing ? 'Syncing...' : 'Sync Cloud'}</span>
+              <span>{cloudSyncing ? t.syncing : t.syncCloudBtn}</span>
             </button>
           ) : (
             onSignInGoogle && (
@@ -467,7 +477,7 @@ export const ProjectsManagerView: React.FC<ProjectsManagerProps> = ({
                 className="min-h-[42px] px-4 py-2 bg-[#1B202C] hover:bg-[#242B3B] text-emerald-400 text-xs font-semibold rounded-lg border border-[#2A3142] flex items-center gap-1.5"
               >
                 <Cloud className="w-4 h-4" />
-                <span>Connect Cloud Sync</span>
+                <span>{t.connectCloudBtn}</span>
               </button>
             )
           )}
@@ -478,7 +488,7 @@ export const ProjectsManagerView: React.FC<ProjectsManagerProps> = ({
             className="min-h-[42px] px-4 py-2 bg-[#1B202C] hover:bg-[#242B3B] text-white text-xs font-semibold rounded-lg border border-[#2A3142] flex items-center gap-1.5"
           >
             <FolderOpen className="w-4 h-4 text-emerald-400" />
-            <span>Open .vmproj.json</span>
+            <span>{t.openProjectFileBtn}</span>
           </button>
           <input
             ref={jsonInputRef}
@@ -497,7 +507,7 @@ export const ProjectsManagerView: React.FC<ProjectsManagerProps> = ({
             className="min-h-[42px] px-4 py-2 bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold rounded-lg flex items-center gap-1.5"
           >
             <Plus className="w-4 h-4" />
-            <span>New Project</span>
+            <span>{t.newProjectBtn}</span>
           </button>
         </div>
       </div>
@@ -621,6 +631,7 @@ interface SettingsViewProps {
   aiAvailable: boolean;
   cloudUserEmail?: string | null;
   brandKits: BrandKit[];
+  lang?: StudioLang;
   onSaveBrandKit: (kit: BrandKit) => void;
   onDeleteBrandKit: (id: string) => void;
   onApplyBrandKit: (kit: BrandKit) => void;
@@ -633,12 +644,14 @@ export const SettingsAndBlueprintView: React.FC<SettingsViewProps> = ({
   aiAvailable,
   cloudUserEmail,
   brandKits,
+  lang = 'en',
   onSaveBrandKit,
   onDeleteBrandKit,
   onApplyBrandKit,
   onSignInGoogle,
   onSignOutGoogle,
 }) => {
+  const t = TRANSLATIONS[lang];
   const [kitName, setKitName] = useState('Studio Brand');
   const [kitWatermark, setKitWatermark] = useState('VIDEO MASTER');
   const [kitAccent, setKitAccent] = useState('#10B981');
@@ -718,7 +731,7 @@ jobs:
     <div className="flex flex-col gap-5 max-w-4xl">
       <div>
         <h1 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
-          Studio Settings & Cross-Platform Packaging
+          {t.settingsTitle}
         </h1>
         <p className="text-sm text-slate-400 mt-0.5">
           VIDEO MASTER v1.0 · Developer: Mosaddaq
@@ -731,10 +744,10 @@ jobs:
           <div className="text-sm font-semibold text-white mt-1">
             {ffmpegAvailable
               ? 'FFmpeg H.264 / H.265 / MOV & Turbo Render Active'
-              : 'Browser WebM VP9/Opus Pipeline Active'}
+              : 'Browser WebCodecs MP4 & WebM Pipeline Active'}
           </div>
           <p className="text-xs text-slate-400 mt-1.5">
-            Supports faster-than-real-time Offline Frame + Audio WAV muxing and real-time Canvas capture.
+            Supports WebGL2 GPU shader FX, hardware WebCodecs MP4, and Offline Audio WAV muxing.
           </p>
         </div>
 
@@ -785,7 +798,7 @@ jobs:
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Palette className="w-4 h-4 text-emerald-400" />
-            <h2 className="text-sm font-semibold text-white">Creator Brand Kits</h2>
+            <h2 className="text-sm font-semibold text-white">{t.brandKitsHeading}</h2>
           </div>
           <span className="text-xs text-slate-400">
             {cloudUserEmail ? 'Synced to Firestore' : 'Saved Locally'}
@@ -850,7 +863,7 @@ jobs:
               }}
               className="flex-1 py-2 px-3 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold rounded-lg whitespace-nowrap"
             >
-              + Save Kit
+              {t.saveKitBtn}
             </button>
           </div>
         </div>

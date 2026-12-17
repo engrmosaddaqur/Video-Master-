@@ -70,6 +70,10 @@ export type ColorPresetName =
   | 'vibrant_social'
   | 'moody_dark';
 
+export type KeyframeEasing = 'linear' | 'ease-in' | 'ease-out' | 'ease-in-out';
+export type SpeedCurveMode = 'constant' | 'ramp_in' | 'ramp_out' | 'pulse';
+export type AudioEQPreset = 'flat' | 'voice_clarity' | 'bass_boost' | 'cinema_warm';
+
 export interface VisualEffectConfig {
   preset: ColorPresetName;
   brightness: number; // -50 to 50 (0 default)
@@ -84,6 +88,9 @@ export interface VisualEffectConfig {
   chromaKeyEnabled?: boolean;
   chromaKeyColor?: string;
   chromaKeyTolerance?: number; // 10 to 140
+  aiBackgroundRemove?: boolean;
+  subjectFocusX?: number; // 0 to 100 (50 = center)
+  subjectFocusY?: number; // 0 to 100 (45 = upper-center portrait bias)
   lutName?: string;
   lutSize?: number;
   lutData?: number[]; // flattened RGB triplets length = lutSize^3 * 3
@@ -98,6 +105,7 @@ export interface Keyframe {
   scale: number;
   rotation: number;
   opacity: number;
+  easing?: KeyframeEasing;
 }
 
 export interface TextStyleConfig {
@@ -118,6 +126,8 @@ export interface TextStyleConfig {
   y: number; // normalized 0..100
   animation: TextAnimation;
   role: 'title' | 'subtitle' | 'lower_third' | 'caption' | 'credits';
+  karaoke?: boolean;
+  highlightColor?: string;
 }
 
 export interface VideoTemplate {
@@ -189,11 +199,16 @@ export interface TimelineClip {
   durationSec: number;
   trimStartSec: number;
   speed: number;
+  speedCurve?: SpeedCurveMode;
   opacity: number; // 0 to 1
   volume: number; // 0 to 1.5
   fadeInSec: number;
   fadeOutSec: number;
   muted: boolean;
+  eqPreset?: AudioEQPreset;
+  eqGainLow?: number; // -12 to +12 dB
+  eqGainMid?: number; // -12 to +12 dB
+  eqGainHigh?: number; // -12 to +12 dB
   transform: {
     x: number; // offset % (-50 to 50)
     y: number; // offset % (-50 to 50)

@@ -68,10 +68,12 @@ export const AudioStudioView: React.FC<AudioStudioViewProps> = ({
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
   const audioCtxRef = useRef<AudioContext | null>(null);
+  const analyserRef = useRef<AnalyserNode | null>(null);
   const activeSourceRef = useRef<AudioBufferSourceNode | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const recordTimerRef = useRef<number | null>(null);
   const audioInputRef = useRef<HTMLInputElement | null>(null);
+  const [liveVu, setLiveVu] = useState(0);
 
   const customAudio = mediaLibrary.filter((m) => m.type === 'audio');
 
@@ -83,7 +85,31 @@ export const AudioStudioView: React.FC<AudioStudioViewProps> = ({
     }
     activeSourceRef.current = null;
     setPlayingId(null);
+    setLiveVu(0);
   };
+
+  useEffect(() => {
+    if (!playingId) {
+      setLiveVu(0);
+      return;
+    }
+    let raf = 0;
+    const tick = () => {
+      if (analyserRef.current) {
+        const data = new Uint8Array(analyserRef.current.frequencyBinCount);
+        analyserRef.current.getByteTimeDomainData(data);
+        let peak = 0;
+        for (let i = 0; i < data.length; i++) {
+          const val = Math.abs(data[i] - 128) / 128;
+          if (val > peak) peak = val;
+        }
+        setLiveVu(Math.min(1, peak * 1.9));
+      }
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [playingId]);
 
   useEffect(() => {
     return () => {
@@ -91,6 +117,17 @@ export const AudioStudioView: React.FC<AudioStudioViewProps> = ({
       if (recordTimerRef.current) clearInterval(recordTimerRef.current);
     };
   }, []);
+
+  const ensureAnalyser = (ctx: AudioContext): AnalyserNode => {
+    if (!analyserRef.current) {
+      const an = ctx.createAnalyser();
+      an.fftSize = 128;
+      an.smoothingTimeConstant = 0.72;
+      an.connect(ctx.destination);
+      analyserRef.current = an;
+    }
+    return analyserRef.current;
+  };
 
   const togglePlayBuiltIn = async (track: BuiltInAudioTrack) => {
     if (playingId === track.id) {
@@ -110,7 +147,7 @@ export const AudioStudioView: React.FC<AudioStudioViewProps> = ({
 
     const src = ctx.createBufferSource();
     src.buffer = buffer;
-    src.connect(ctx.destination);
+    src.connect(ensureAnalyser(ctx));
     src.onended = () => setPlayingId((prev) => (prev === track.id ? null : prev));
     src.start(0);
     activeSourceRef.current = src;
@@ -136,7 +173,7 @@ export const AudioStudioView: React.FC<AudioStudioViewProps> = ({
 
     const src = ctx.createBufferSource();
     src.buffer = buffer;
-    src.connect(ctx.destination);
+    src.connect(ensureAnalyser(ctx));
     src.onended = () => setPlayingId((prev) => (prev === item.id ? null : prev));
     src.start(0);
     activeSourceRef.current = src;
@@ -314,6 +351,20 @@ export const AudioStudioView: React.FC<AudioStudioViewProps> = ({
         </div>
 
         <div className="flex items-center gap-2">
+          <div
+            title="Live Audio Output Level"
+            className="hidden sm:flex items-center gap-1.5 px-2.5 py-2 rounded-lg bg-[#13161D] border border-[#222734]"
+          >
+            <span className="text-[10px] font-mono-tabular text-slate-400">VU</span>
+            <div className="w-20 h-2 bg-[#0B0D11] rounded-full overflow-hidden">
+              <div
+                className={`h-full transition-all duration-75 ${
+                  liveVu > 0.85 ? 'bg-rose-500' : liveVu > 0.6 ? 'bg-amber-400' : 'bg-emerald-500'
+                }`}
+                style={{ width: `${Math.round(liveVu * 100)}%` }}
+              />
+            </div>
+          </div>
           <button
             type="button"
             onClick={() => audioInputRef.current?.click()}

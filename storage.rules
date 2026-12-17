@@ -1,0 +1,28 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Owner-scoped creator media library backups (max 50 MB per asset, image/video/audio only)
+    match /users/{userId}/media/{allPaths=**} {
+      allow read: if request.auth != null
+                  && request.auth.uid == userId
+                  && request.auth.token.email_verified == true;
+
+      allow create, update: if request.auth != null
+                            && request.auth.uid == userId
+                            && request.auth.token.email_verified == true
+                            && request.resource != null
+                            && request.resource.size <= 50 * 1024 * 1024
+                            && request.resource.contentType.matches('^(image|video|audio)/.*$');
+
+      allow delete: if request.auth != null
+                    && request.auth.uid == userId
+                    && request.auth.token.email_verified == true;
+    }
+
+    // Default deny for all other paths
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

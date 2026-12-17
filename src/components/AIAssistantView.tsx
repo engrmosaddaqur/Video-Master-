@@ -11,9 +11,11 @@ import {
 } from 'lucide-react';
 import { AIPlanResult, MediaItem } from '../types/studio';
 import { TEMPLATE_LIBRARY } from '../data/templates';
+import { StudioLang, TRANSLATIONS } from '../i18n/translations';
 
 interface AIAssistantViewProps {
   aiAvailable: boolean;
+  lang?: StudioLang;
   selectedMedia: MediaItem[];
   onApplyAIPlan: (plan: AIPlanResult) => void;
   onInsertAISubtitles: (
@@ -30,10 +32,12 @@ const SAMPLE_PROMPTS = [
 
 export const AIAssistantView: React.FC<AIAssistantViewProps> = ({
   aiAvailable,
+  lang = 'en',
   selectedMedia,
   onApplyAIPlan,
   onInsertAISubtitles,
 }) => {
+  const t = TRANSLATIONS[lang];
   const [prompt, setPrompt] = useState(SAMPLE_PROMPTS[0]);
   const [loadingPlan, setLoadingPlan] = useState(false);
   const [planError, setPlanError] = useState<string | null>(null);
@@ -115,11 +119,9 @@ export const AIAssistantView: React.FC<AIAssistantViewProps> = ({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
-            AI Video Director & Script Studio
+            {t.aiTitle}
           </h1>
-          <p className="text-sm text-slate-400 mt-0.5">
-            Describe your video idea in plain language — Gemini plans templates, pacing, music, storyboards, and captions
-          </p>
+          <p className="text-sm text-slate-400 mt-0.5">{t.aiSubtitle}</p>
         </div>
         {!aiAvailable && (
           <div className="text-xs text-amber-300 bg-amber-500/10 border border-amber-500/30 px-3 py-1.5 rounded-lg">
@@ -133,7 +135,7 @@ export const AIAssistantView: React.FC<AIAssistantViewProps> = ({
         <div className="lg:col-span-7 bg-[#13161D] border border-[#222734] rounded-xl p-5 flex flex-col gap-4">
           <div className="flex items-center gap-2">
             <Sparkles className="w-4 h-4 text-emerald-400" />
-            <h2 className="text-base font-semibold text-white">AI Automatic Video Planner</h2>
+            <h2 className="text-base font-semibold text-white">{t.aiPlannerHeading}</h2>
           </div>
 
           <div className="flex flex-wrap gap-1.5">
@@ -168,7 +170,7 @@ export const AIAssistantView: React.FC<AIAssistantViewProps> = ({
               className="min-h-[42px] px-5 py-2 bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 text-xs font-bold rounded-lg flex items-center gap-2 whitespace-nowrap shrink-0"
             >
               {loadingPlan ? <Loader2 className="w-4 h-4 animate-spin" /> : <Wand2 className="w-4 h-4" />}
-              <span>{loadingPlan ? 'Planning Video...' : 'Generate Video Plan'}</span>
+              <span>{loadingPlan ? t.planningBtn : t.generatePlanBtn}</span>
             </button>
           </div>
 
@@ -197,7 +199,7 @@ export const AIAssistantView: React.FC<AIAssistantViewProps> = ({
                   className="px-4 py-2 bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold rounded-lg flex items-center gap-1.5 whitespace-nowrap shrink-0"
                 >
                   <Film className="w-3.5 h-3.5" />
-                  <span>Apply to Studio</span>
+                  <span>{t.applyToStudioBtn}</span>
                 </button>
               </div>
 
@@ -256,9 +258,7 @@ export const AIAssistantView: React.FC<AIAssistantViewProps> = ({
         <div className="lg:col-span-5 bg-[#13161D] border border-[#222734] rounded-xl p-5 flex flex-col gap-4">
           <div className="flex items-center gap-2">
             <FileText className="w-4 h-4 text-emerald-400" />
-            <h2 className="text-base font-semibold text-white">
-              Script, Captions & Hashtag Studio
-            </h2>
+            <h2 className="text-base font-semibold text-white">{t.scriptStudioHeading}</h2>
           </div>
 
           <input
@@ -298,7 +298,7 @@ export const AIAssistantView: React.FC<AIAssistantViewProps> = ({
             className="min-h-[40px] px-4 py-2 bg-[#1D2330] hover:bg-[#262F40] disabled:opacity-50 text-emerald-400 text-xs font-semibold rounded-lg flex items-center justify-center gap-2"
           >
             {loadingCopy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
-            <span>{loadingCopy ? 'Generating Copy & Subtitles...' : 'Generate Script & Subtitles'}</span>
+            <span>{loadingCopy ? 'Generating Copy & Subtitles...' : t.generateScriptBtn}</span>
           </button>
 
           {copyError && (

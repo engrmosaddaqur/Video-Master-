@@ -11,22 +11,12 @@ import {
   VisualEffectConfig,
 } from '../types/studio';
 import { TEMPLATE_LIBRARY } from '../data/templates';
-import { applyChromaAndLutToImageData } from './lut';
-
-let fxBufferCanvas: HTMLCanvasElement | null = null;
-function getFxBufferCanvas(w: number, h: number): HTMLCanvasElement | null {
-  if (typeof document === 'undefined') return null;
-  if (!fxBufferCanvas) {
-    fxBufferCanvas = document.createElement('canvas');
-  }
-  const targetW = Math.max(2, Math.min(640, Math.round(w)));
-  const targetH = Math.max(2, Math.min(640, Math.round(h)));
-  if (fxBufferCanvas.width !== targetW || fxBufferCanvas.height !== targetH) {
-    fxBufferCanvas.width = targetW;
-    fxBufferCanvas.height = targetH;
-  }
-  return fxBufferCanvas;
-}
+import { processClipWithWebGLFx } from './webglFx';
+import {
+  computeAutoReframeOffset,
+  evaluateSpeedCurve,
+  interpolateKeyframes,
+} from './timelineMath';
 
 export function getAspectDimensions(
   aspect: AspectRatio,
@@ -422,7 +412,14 @@ export function syncVideoElementsAtTime(
     const vid = getCachedVideo(media.url);
     if (!vid || vid.readyState < 1) continue;
 
-    const targetTime = clip.trimStartSec + (timeSec - clip.startSec) * clip.speed;
+    const localT = Math.max(0, timeSec - clip.startSec);
+    const { progress, instantRate } = evaluateSpeedCurve(
+      clip.durationSec,
+      localT,
+      clip.speed,
+      clip.speedCurve
+    );
+    const targetTime = clip.trimStartSec + progress * clip.durationSec * clip.speed;
     const clampedTarget = vid.duration ? Math.min(Math.max(0, targetTime), Math.max(0, vid.duration - 0.05)) : targetTime;
 
     if (Math.abs(vid.currentTime - clampedTarget) > (isPlaying ? 0.28 : 0.06)) {
@@ -432,7 +429,7 @@ export function syncVideoElementsAtTime(
         // ignore seek race
       }
     }
-    vid.playbackRate = Math.min(4, Math.max(0.25, clip.speed));
+    vid.playbackRate = Math.min(4, Math.max(0.25, instantRate));
     if (isPlaying && vid.paused) {
       vid.play().catch(() => {});
     } else if (!isPlaying && !vid.paused) {
@@ -654,34 +651,18 @@ function drawClipIntoRect(
   if (!source) return;
 
   const localT = forceStaticTime ? 0.5 : Math.max(0, timeSec - clip.startSec);
-  const progress = forceStaticTime ? 0.5 : Math.min(1, localT / Math.max(0.01, clip.durationSec));
+  const { progress } = forceStaticTime
+    ? { progress: 0.5 }
+    : evaluateSpeedCurve(clip.durationSec, localT, clip.speed, clip.speedCurve);
 
-  // Keyframe interpolation if present
-  let kfScale = clip.transform.scale;
-  let kfX = clip.transform.x;
-  let kfY = clip.transform.y;
-  let kfRot = clip.transform.rotation;
-  let kfOpacity = clip.opacity;
-
-  if (clip.keyframes.length >= 2) {
-    const sorted = [...clip.keyframes].sort((a, b) => a.timeOffsetSec - b.timeOffsetSec);
-    let prev = sorted[0];
-    let next = sorted[sorted.length - 1];
-    for (let i = 0; i < sorted.length - 1; i++) {
-      if (localT >= sorted[i].timeOffsetSec && localT <= sorted[i + 1].timeOffsetSec) {
-        prev = sorted[i];
-        next = sorted[i + 1];
-        break;
-      }
-    }
-    const span = Math.max(0.001, next.timeOffsetSec - prev.timeOffsetSec);
-    const alpha = Math.min(1, Math.max(0, (localT - prev.timeOffsetSec) / span));
-    kfScale = prev.scale + (next.scale - prev.scale) * alpha;
-    kfX = prev.x + (next.x - prev.x) * alpha;
-    kfY = prev.y + (next.y - prev.y) * alpha;
-    kfRot = prev.rotation + (next.rotation - prev.rotation) * alpha;
-    kfOpacity = prev.opacity + (next.opacity - prev.opacity) * alpha;
-  }
+  // Keyframe interpolation with cubic-bezier easing
+  const {
+    scale: kfScale,
+    x: kfX,
+    y: kfY,
+    rotation: kfRot,
+    opacity: kfOpacity,
+  } = interpolateKeyframes(clip, localT);
 
   // Motion Preset Calculation
   let motionScale = 1;
@@ -811,8 +792,17 @@ function drawClipIntoRect(
     }
   }
 
-  const cx = rx + rw / 2 + (kfX / 100) * rw + motionPanX + transX;
-  const cy = ry + rh / 2 + (kfY / 100) * rh + motionPanY + transY;
+  const reframeOffset = computeAutoReframeOffset(
+    drawW,
+    drawH,
+    rw,
+    rh,
+    eff.subjectFocusX ?? 50,
+    eff.subjectFocusY ?? 45
+  );
+
+  const cx = rx + rw / 2 + (kfX / 100) * rw + motionPanX + transX + reframeOffset.offsetX;
+  const cy = ry + rh / 2 + (kfY / 100) * rh + motionPanY + transY + reframeOffset.offsetY;
 
   ctx.translate(cx, cy);
   ctx.rotate(((kfRot + motionRot) * Math.PI) / 180);
@@ -821,24 +811,20 @@ function drawClipIntoRect(
     (clip.flipV ? -1 : 1) * kfScale * motionScale * transScale
   );
 
-  // Optional Chroma Key / .cube 3D LUT offscreen pixel pass
+  // GPU WebGL2 Shader Post-Processor for Chroma Key, 3D LUTs, AI Cutout & Color Adjustments
   let renderSource: CanvasImageSource = source;
   const needsPixelFx =
     Boolean(eff.chromaKeyEnabled) ||
+    Boolean(eff.aiBackgroundRemove) ||
     Boolean(eff.lutData && eff.lutSize && eff.lutData.length >= eff.lutSize ** 3 * 3);
 
   if (needsPixelFx) {
     const aspect = srcW / Math.max(1, srcH);
-    const fxW = aspect >= 1 ? 480 : Math.max(120, Math.round(480 * aspect));
-    const fxH = aspect >= 1 ? Math.max(120, Math.round(480 / aspect)) : 480;
-    const fxCanvas = getFxBufferCanvas(fxW, fxH);
-    const fxCtx = fxCanvas?.getContext('2d', { willReadFrequently: true });
-    if (fxCanvas && fxCtx) {
-      fxCtx.clearRect(0, 0, fxCanvas.width, fxCanvas.height);
-      fxCtx.drawImage(source, 0, 0, fxCanvas.width, fxCanvas.height);
-      const imgData = fxCtx.getImageData(0, 0, fxCanvas.width, fxCanvas.height);
-      applyChromaAndLutToImageData(imgData, eff);
-      fxCtx.putImageData(imgData, 0, 0);
+    const fxW = aspect >= 1 ? 640 : Math.max(120, Math.round(640 * aspect));
+    const fxH = aspect >= 1 ? Math.max(120, Math.round(640 / aspect)) : 640;
+    const fxCanvas = processClipWithWebGLFx(source, fxW, fxH, eff);
+    if (fxCanvas) {
+      // WebGL shader already applied brightness/contrast/sat/temp/vignette when active
       renderSource = fxCanvas;
     }
   }
@@ -1101,7 +1087,51 @@ function drawTextClip(
     ctx.strokeText(displayText, 0, 0);
   }
 
-  ctx.fillText(displayText, 0, 0);
+  if (cfg.karaoke && displayText.trim()) {
+    const words = displayText.trim().split(/\s+/);
+    const activeIndex = getKaraokeActiveWordIndex(words.length, localT, clip.durationSec);
+    const spaceW = ctx.measureText(' ').width;
+    const totalW =
+      words.reduce((acc, word) => acc + ctx.measureText(word).width, 0) +
+      spaceW * Math.max(0, words.length - 1);
+    let penX =
+      cfg.align === 'center' ? -totalW / 2 : cfg.align === 'right' ? -totalW : 0;
+    const prevAlign = ctx.textAlign;
+    ctx.textAlign = 'left';
+
+    words.forEach((word, wi) => {
+      const wWidth = ctx.measureText(word).width;
+      const isSpoken = wi <= activeIndex;
+      const isCurrent = wi === activeIndex;
+
+      if (isCurrent) {
+        ctx.save();
+        ctx.fillStyle = cfg.highlightColor || '#10B981';
+        const padX = 8 * scaleFactor;
+        const boxH = fontSize * 1.28;
+        ctx.fillRect(penX - padX / 2, -boxH / 2, wWidth + padX, boxH);
+        ctx.restore();
+      }
+
+      if (cfg.outlineWidth > 0) {
+        ctx.strokeStyle = cfg.outlineColor || '#000000';
+        ctx.lineWidth = cfg.outlineWidth * scaleFactor;
+        ctx.strokeText(word, penX, 0);
+      }
+
+      ctx.fillStyle = isCurrent
+        ? '#05070A'
+        : isSpoken
+          ? cfg.highlightColor || '#10B981'
+          : 'rgba(255,255,255,0.65)';
+      ctx.fillText(word, penX, 0);
+      penX += wWidth + spaceW;
+    });
+
+    ctx.textAlign = prevAlign;
+  } else {
+    ctx.fillText(displayText, 0, 0);
+  }
 
   if (cfg.subtitle && cfg.subtitle.trim()) {
     ctx.font = `500 ${subSize}px ${fontName}`;
@@ -1111,4 +1141,14 @@ function drawTextClip(
   }
 
   ctx.restore();
+}
+
+export function getKaraokeActiveWordIndex(
+  wordCount: number,
+  localT: number,
+  durationSec: number
+): number {
+  if (wordCount <= 1) return 0;
+  const progress = Math.max(0, Math.min(0.9999, localT / Math.max(0.1, durationSec)));
+  return Math.min(wordCount - 1, Math.floor(progress * wordCount));
 }

@@ -4,13 +4,23 @@ import { TEMPLATE_LIBRARY } from '../src/data/templates';
 import {
   buildAutoTimelineFromTemplate,
   createDefaultAutoConfig,
+  createDefaultEffects,
   getAspectDimensions,
+  getKaraokeActiveWordIndex,
   splitClipAtTime,
 } from '../src/engine/compositor';
 import { snapVisualClipsToBeats } from '../src/engine/beatSync';
 import { estimateFileSizeMB } from '../src/engine/exporter';
 import { formatSRTTime, formatVTTTime, generateSRT, generateVTT } from '../src/engine/subtitles';
-import { computeDuckingIntervals, parseCubeLUT } from '../src/engine/lut';
+import { applyChromaAndLutToImageData, computeDuckingIntervals, parseCubeLUT } from '../src/engine/lut';
+import {
+  computeAutoReframeOffset,
+  evaluateEasing,
+  evaluateSpeedCurve,
+  getEQPresetGains,
+  interpolateKeyframes,
+} from '../src/engine/timelineMath';
+import { TRANSLATIONS } from '../src/i18n/translations';
 import { MediaItem, TimelineClip } from '../src/types/studio';
 
 function makeMockPhotos(count: number): MediaItem[] {
@@ -166,3 +176,101 @@ test('computeDuckingIntervals merges overlapping voiceover windows', () => {
   assert.ok(windows[0].startSec <= 2);
   assert.ok(windows[0].endSec >= 6.8);
 });
+
+test('evaluateEasing and interpolateKeyframes apply non-linear easing curves', () => {
+  assert.equal(evaluateEasing(0, 'ease-in'), 0);
+  assert.equal(evaluateEasing(1, 'ease-out'), 1);
+  assert.ok(evaluateEasing(0.5, 'ease-in') < 0.5);
+  assert.ok(evaluateEasing(0.5, 'ease-out') > 0.5);
+  assert.equal(evaluateEasing(0.5, 'ease-in-out'), 0.5);
+
+  const tpl = TEMPLATE_LIBRARY[0];
+  const cfg = createDefaultAutoConfig(tpl);
+  const project = buildAutoTimelineFromTemplate(tpl, cfg, makeMockPhotos(1));
+  const base = project.clips.find((c) => c.trackId === 'track_video_main')!;
+  const kfClip: TimelineClip = {
+    ...base,
+    keyframes: [
+      { id: 'k1', timeOffsetSec: 0, x: 0, y: 0, scale: 1, rotation: 0, opacity: 1, easing: 'linear' },
+      { id: 'k2', timeOffsetSec: 2, x: 100, y: 0, scale: 2, rotation: 90, opacity: 0.5, easing: 'ease-out' },
+    ],
+  };
+
+  const mid = interpolateKeyframes(kfClip, 1);
+  assert.ok(mid.x > 50, 'ease-out should advance beyond 50 at t=1s');
+  assert.ok(mid.scale > 1.5);
+});
+
+test('evaluateSpeedCurve handles ramp_in, ramp_out, and pulse cleanly', () => {
+  const rInEarly = evaluateSpeedCurve(10, 1, 1, 'ramp_in');
+  const rInLate = evaluateSpeedCurve(10, 9, 1, 'ramp_in');
+  assert.ok(rInLate.instantRate > rInEarly.instantRate);
+
+  const rOutEarly = evaluateSpeedCurve(10, 1, 1, 'ramp_out');
+  const rOutLate = evaluateSpeedCurve(10, 9, 1, 'ramp_out');
+  assert.ok(rOutEarly.instantRate > rOutLate.instantRate);
+
+  const pulseMid = evaluateSpeedCurve(10, 5, 1.5, 'pulse');
+  assert.ok(pulseMid.instantRate > 1.5);
+  assert.ok(pulseMid.progress >= 0 && pulseMid.progress <= 1);
+});
+
+test('computeAutoReframeOffset shifts overflowing cover media toward subject focus', () => {
+  const centered = computeAutoReframeOffset(1920, 1080, 608, 1080, 50, 50);
+  assert.equal(centered.offsetX, 0);
+  assert.equal(centered.offsetY, 0);
+
+  const rightSubject = computeAutoReframeOffset(1920, 1080, 608, 1080, 80, 50);
+  assert.ok(rightSubject.offsetX < 0, 'focus on right half shifts draw box left');
+});
+
+test('getEQPresetGains returns calibrated 3-band gains per preset', () => {
+  assert.deepEqual(getEQPresetGains('flat'), { low: 0, mid: 0, high: 0 });
+  const voice = getEQPresetGains('voice_clarity');
+  assert.ok(voice.mid > voice.low);
+  const bass = getEQPresetGains('bass_boost');
+  assert.ok(bass.low > bass.mid);
+});
+
+test('getKaraokeActiveWordIndex advances monotonically across clip duration', () => {
+  assert.equal(getKaraokeActiveWordIndex(4, 0, 4), 0);
+  assert.equal(getKaraokeActiveWordIndex(4, 1.5, 4), 1);
+  assert.equal(getKaraokeActiveWordIndex(4, 3.9, 4), 3);
+});
+
+test('applyChromaAndLutToImageData clears corner-matching background pixels when aiBackgroundRemove is enabled', () => {
+  const w = 10;
+  const h = 10;
+  const data = new Uint8ClampedArray(w * h * 4);
+  for (let i = 0; i < w * h; i++) {
+    data[i * 4] = 20;
+    data[i * 4 + 1] = 20;
+    data[i * 4 + 2] = 30;
+    data[i * 4 + 3] = 255;
+  }
+  // Center foreground pixel distinct from corner color
+  const centerIdx = (5 * w + 5) * 4;
+  data[centerIdx] = 240;
+  data[centerIdx + 1] = 180;
+  data[centerIdx + 2] = 120;
+
+  const mockImg = { width: w, height: h, data } as unknown as ImageData;
+  const eff = { ...createDefaultEffects('natural'), aiBackgroundRemove: true };
+  applyChromaAndLutToImageData(mockImg, eff);
+
+  // Corner background pixel (0,0) should be keyed out (alpha=0), center preserved
+  assert.equal(mockImg.data[3], 0);
+  assert.equal(mockImg.data[centerIdx + 3], 255);
+});
+
+test('TRANSLATIONS.en and TRANSLATIONS.bn have identical keys and non-empty strings', () => {
+  const enKeys = Object.keys(TRANSLATIONS.en).sort();
+  const bnKeys = Object.keys(TRANSLATIONS.bn).sort();
+  assert.deepEqual(enKeys, bnKeys);
+  for (const key of enKeys) {
+    const k = key as keyof typeof TRANSLATIONS.en;
+    assert.ok(TRANSLATIONS.en[k].trim().length > 0, `en.${key} must not be empty`);
+    assert.ok(TRANSLATIONS.bn[k].trim().length > 0, `bn.${key} must not be empty`);
+  }
+});
+

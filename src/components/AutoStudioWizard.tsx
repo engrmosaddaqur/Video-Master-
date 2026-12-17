@@ -31,6 +31,7 @@ import {
 import { TEMPLATE_CATEGORY_META, TEMPLATE_LIBRARY } from '../data/templates';
 import { BUILTIN_MUSIC_TRACKS } from '../data/audioLibrary';
 import { VideoPreviewCanvas } from './VideoPreviewCanvas';
+import { StudioLang, TRANSLATIONS } from '../i18n/translations';
 
 interface AutoStudioWizardProps {
   project: ProjectData;
@@ -41,6 +42,7 @@ interface AutoStudioWizardProps {
   selectedMediaIds: string[];
   currentTime: number;
   isPlaying: boolean;
+  lang?: StudioLang;
   onTimeChange: (t: number) => void;
   onPlayingChange: (p: boolean) => void;
   onChangeTemplate: (tpl: VideoTemplate) => void;
@@ -61,6 +63,7 @@ export const AutoStudioWizard: React.FC<AutoStudioWizardProps> = ({
   selectedMediaIds,
   currentTime,
   isPlaying,
+  lang = 'en',
   onTimeChange,
   onPlayingChange,
   onChangeTemplate,
@@ -71,6 +74,7 @@ export const AutoStudioWizard: React.FC<AutoStudioWizardProps> = ({
   onOpenProEditor,
   onOpenExport,
 }) => {
+  const t = TRANSLATIONS[lang];
   const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
   const [catFilter, setCatFilter] = useState<TemplateCategory>(template.category);
   const [isDragging, setIsDragging] = useState(false);
@@ -121,10 +125,10 @@ export const AutoStudioWizard: React.FC<AutoStudioWizardProps> = ({
         {/* Stepper Header */}
         <div className="bg-[#13161D] border border-[#222734] rounded-xl p-2 grid grid-cols-4 gap-1.5">
           {[
-            { num: 1, label: '1. Template' },
-            { num: 2, label: '2. Media' },
-            { num: 3, label: '3. Text & Fonts' },
-            { num: 4, label: '4. Music & Style' },
+            { num: 1, label: t.stepTemplate },
+            { num: 2, label: t.stepMedia },
+            { num: 3, label: t.stepText },
+            { num: 4, label: t.stepMusic },
           ].map((s) => (
             <button
               key={s.num}
@@ -146,7 +150,7 @@ export const AutoStudioWizard: React.FC<AutoStudioWizardProps> = ({
           <div className="bg-[#13161D] border border-[#222734] rounded-xl p-4 sm:p-5 flex flex-col gap-4">
             <div className="flex items-center justify-between gap-2">
               <div>
-                <h2 className="text-base font-semibold text-white">Choose Category & Template</h2>
+                <h2 className="text-base font-semibold text-white">{t.chooseCategoryTemplate}</h2>
                 <p className="text-xs text-slate-400 mt-0.5">
                   Active: {template.name} ({template.defaultAspectRatio} · {template.defaultDurationSec}s)
                 </p>
@@ -156,7 +160,7 @@ export const AutoStudioWizard: React.FC<AutoStudioWizardProps> = ({
                 onClick={() => setStep(2)}
                 className="px-3.5 py-2 bg-[#1D2330] hover:bg-[#262E3F] text-emerald-400 text-xs font-semibold rounded-lg whitespace-nowrap shrink-0"
               >
-                Next: Media
+                {t.nextMedia}
               </button>
             </div>
 
@@ -791,7 +795,7 @@ export const AutoStudioWizard: React.FC<AutoStudioWizardProps> = ({
               onClick={onOpenProEditor}
               className="min-h-[42px] px-4 py-2 bg-[#1B202C] hover:bg-[#242B3B] text-slate-200 text-xs font-semibold rounded-lg border border-[#2A3142] whitespace-nowrap shrink-0"
             >
-              Open in Pro Editor
+              {t.openInProEditor}
             </button>
 
             <button
@@ -803,7 +807,7 @@ export const AutoStudioWizard: React.FC<AutoStudioWizardProps> = ({
               className="min-h-[42px] px-5 py-2 bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold rounded-lg flex items-center gap-2 transition-colors whitespace-nowrap shrink-0"
             >
               <Wand2 className="w-4 h-4" />
-              <span>CREATE VIDEO</span>
+              <span>{t.createVideoBtn}</span>
               <Download className="w-3.5 h-3.5" />
             </button>
           </div>

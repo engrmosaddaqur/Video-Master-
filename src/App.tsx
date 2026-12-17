@@ -743,6 +743,7 @@ export default function App() {
         {view === 'home' && (
           <HomeDashboardView
             projects={savedProjects}
+            lang={lang}
             onNavigate={setView}
             onSelectTemplateAndStart={(tpl) => handleSelectTemplate(tpl, true)}
             onOpenProject={(proj) => {
@@ -773,6 +774,7 @@ export default function App() {
             selectedMediaIds={selectedMediaIds}
             currentTime={currentTime}
             isPlaying={isPlaying}
+            lang={lang}
             onTimeChange={setCurrentTime}
             onPlayingChange={setIsPlaying}
             onChangeTemplate={(tpl) => handleSelectTemplate(tpl, false)}
@@ -861,6 +863,7 @@ export default function App() {
         {view === 'ai' && (
           <AIAssistantView
             aiAvailable={aiAvailable}
+            lang={lang}
             selectedMedia={selectedMediaIds
               .map((id) => mediaMap.get(id))
               .filter((m): m is MediaItem => Boolean(m))}
@@ -873,6 +876,7 @@ export default function App() {
           <MediaLibraryView
             mediaLibrary={mediaLibrary}
             cloudSignedIn={Boolean(cloudUser && cloudUser.emailVerified)}
+            lang={lang}
             onImportFiles={handleImportFiles}
             onUploadMediaToCloud={handleUploadMediaToCloud}
             onToggleFavorite={(id) => {
@@ -899,6 +903,7 @@ export default function App() {
             currentProjectId={project.id}
             cloudUserEmail={cloudUser?.email || null}
             cloudSyncing={cloudSyncing}
+            lang={lang}
             onSignInGoogle={handleSignInGoogle}
             onSyncNow={handleManualCloudSync}
             onCreateNew={() => {
@@ -976,6 +981,7 @@ export default function App() {
             aiAvailable={aiAvailable}
             cloudUserEmail={cloudUser?.email || null}
             brandKits={brandKits}
+            lang={lang}
             onSaveBrandKit={handleSaveBrandKit}
             onDeleteBrandKit={handleDeleteBrandKit}
             onApplyBrandKit={handleApplyBrandKit}
@@ -989,11 +995,11 @@ export default function App() {
       <nav className="md:hidden fixed bottom-0 inset-x-0 z-40 h-16 bg-[#0E1117]/95 backdrop-blur-md border-t border-[#222734] grid grid-cols-5 items-center">
         {(
           [
-            { id: 'home', icon: Home, label: 'Home' },
-            { id: 'templates', icon: Layers, label: 'Templates' },
-            { id: 'auto', icon: Wand2, label: 'Create' },
-            { id: 'editor', icon: Film, label: 'Editor' },
-            { id: 'projects', icon: FolderKanban, label: 'Projects' },
+            { id: 'home', icon: Home, label: t.navHome },
+            { id: 'templates', icon: Layers, label: t.navTemplates },
+            { id: 'auto', icon: Wand2, label: t.navAuto },
+            { id: 'editor', icon: Film, label: t.navEditor },
+            { id: 'projects', icon: FolderKanban, label: t.navProjects },
           ] as Array<{ id: StudioView; icon: React.FC<{ className?: string }>; label: string }>
         ).map((tab) => {
           const Icon = tab.icon;
@@ -1022,6 +1028,7 @@ export default function App() {
         mediaMap={mediaMap}
         ffmpegAvailable={ffmpegAvailable}
         exportHistory={exportHistory}
+        lang={lang}
         onExportComplete={(item) => {
           setExportHistory((prev) => [item, ...prev]);
           saveExportHistoryToDB(item).catch(() => {});

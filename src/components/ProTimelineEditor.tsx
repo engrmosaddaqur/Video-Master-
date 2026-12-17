@@ -28,14 +28,22 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import {
+  ChevronDown,
+  ChevronUp,
+} from 'lucide-react';
+import {
   AspectRatio,
+  AudioEQPreset as EQPresetType,
   ColorPresetName,
+  KeyframeEasing,
   MediaItem,
   MotionPreset,
   OverlayKind,
   ProjectData,
+  SpeedCurveMode,
   TextAnimation,
   TimelineClip,
+  TrackType,
   TransitionType,
   VideoTemplate,
 } from '../types/studio';
@@ -43,6 +51,8 @@ import { TEMPLATE_LIBRARY } from '../data/templates';
 import { BUILTIN_MUSIC_TRACKS, BUILTIN_SFX_TRACKS } from '../data/audioLibrary';
 import { createDefaultEffects, splitClipAtTime } from '../engine/compositor';
 import { parseCubeLUT } from '../engine/lut';
+import { getEQPresetGains } from '../engine/timelineMath';
+import { isWebGL2FxSupported } from '../engine/webglFx';
 import { formatTimecode, VideoPreviewCanvas } from './VideoPreviewCanvas';
 
 const STICKER_PRESETS = [
@@ -101,6 +111,11 @@ export const ProTimelineEditor: React.FC<ProTimelineEditorProps> = ({
   const [selectedClipId, setSelectedClipId] = useState<string | null>(
     project.clips[0]?.id ?? null
   );
+  const [selectedClipIds, setSelectedClipIds] = useState<string[]>(
+    project.clips[0]?.id ? [project.clips[0].id] : []
+  );
+  const [clipboardClips, setClipboardClips] = useState<TimelineClip[]>([]);
+  const [newKeyframeEasing, setNewKeyframeEasing] = useState<KeyframeEasing>('ease-out');
   const [pxPerSec, setPxPerSec] = useState(48);
   const [snapEnabled, setSnapEnabled] = useState(true);
   const [showLeftPanel, setShowLeftPanel] = useState(true);
@@ -109,6 +124,22 @@ export const ProTimelineEditor: React.FC<ProTimelineEditorProps> = ({
   const [lutError, setLutError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const lutInputRef = useRef<HTMLInputElement | null>(null);
+
+  const selectSingleClip = (id: string | null) => {
+    setSelectedClipId(id);
+    setSelectedClipIds(id ? [id] : []);
+  };
+
+  const toggleClipSelection = (id: string, additive: boolean) => {
+    if (!additive) {
+      selectSingleClip(id);
+      return;
+    }
+    setSelectedClipId(id);
+    setSelectedClipIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
+  };
 
   const dragRef = useRef<{
     mode: 'move' | 'trim_left' | 'trim_right';
@@ -126,12 +157,15 @@ export const ProTimelineEditor: React.FC<ProTimelineEditorProps> = ({
     [project.clips, selectedClipId]
   );
 
-  // Desktop NLE Keyboard Shortcuts (Space, J/K/L, S, Delete, Undo/Redo)
+  // Desktop NLE Keyboard Shortcuts (Space, J/K/L, S, Ctrl+C/V, Delete, Undo/Redo)
   const latestRef = useRef({
     currentTime,
     isPlaying,
     durationSec: project.durationSec,
+    clips: project.clips,
     selectedClip,
+    selectedClipIds,
+    clipboardClips,
     onPlayingChange,
     onTimeChange,
     onUndo,
@@ -141,7 +175,10 @@ export const ProTimelineEditor: React.FC<ProTimelineEditorProps> = ({
     currentTime,
     isPlaying,
     durationSec: project.durationSec,
+    clips: project.clips,
     selectedClip,
+    selectedClipIds,
+    clipboardClips,
     onPlayingChange,
     onTimeChange,
     onUndo,
@@ -164,6 +201,39 @@ export const ProTimelineEditor: React.FC<ProTimelineEditorProps> = ({
         return;
       }
 
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'c') {
+        const idsToCopy =
+          s.selectedClipIds.length > 0
+            ? s.selectedClipIds
+            : s.selectedClip
+              ? [s.selectedClip.id]
+              : [];
+        if (idsToCopy.length > 0) {
+          e.preventDefault();
+          const copied = s.clips.filter((c) => idsToCopy.includes(c.id));
+          setClipboardClips(copied);
+        }
+        return;
+      }
+
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'v' && s.clipboardClips.length > 0) {
+        e.preventDefault();
+        const minStart = s.clipboardClips.reduce((m, c) => Math.min(m, c.startSec), Infinity);
+        const pasted: TimelineClip[] = s.clipboardClips.map((c) => ({
+          ...c,
+          id: `clip_${crypto.randomUUID()}`,
+          startSec: Number(Math.max(0, s.currentTime + (c.startSec - minStart)).toFixed(2)),
+        }));
+        onUpdateProject((prev) => {
+          const nextClips = [...prev.clips, ...pasted];
+          const maxEnd = nextClips.reduce((m, c) => Math.max(m, c.startSec + c.durationSec), 6);
+          return { ...prev, clips: nextClips, durationSec: Number(maxEnd.toFixed(2)), updatedAt: Date.now() };
+        });
+        setSelectedClipId(pasted[0].id);
+        setSelectedClipIds(pasted.map((c) => c.id));
+        return;
+      }
+
       if (e.code === 'Space') {
         e.preventDefault();
         s.onPlayingChange(!s.isPlaying);
@@ -181,18 +251,23 @@ export const ProTimelineEditor: React.FC<ProTimelineEditorProps> = ({
         onUpdateProject((prev) => {
           const result = splitClipAtTime(prev.clips, s.selectedClip!.id, s.currentTime);
           if (!result.newClipId) return prev;
-          setSelectedClipId(result.newClipId);
+          selectSingleClip(result.newClipId);
           return { ...prev, clips: result.clips, updatedAt: Date.now() };
         });
-      } else if ((e.key === 'Delete' || e.key === 'Backspace') && s.selectedClip) {
+      } else if (
+        (e.key === 'Delete' || e.key === 'Backspace') &&
+        (s.selectedClipIds.length > 0 || s.selectedClip)
+      ) {
         e.preventDefault();
-        const delId = s.selectedClip.id;
+        const delSet = new Set(
+          s.selectedClipIds.length > 0 ? s.selectedClipIds : s.selectedClip ? [s.selectedClip.id] : []
+        );
         onUpdateProject((prev) => {
-          const nextClips = prev.clips.filter((c) => c.id !== delId);
+          const nextClips = prev.clips.filter((c) => !delSet.has(c.id));
           const maxEnd = nextClips.reduce((m, c) => Math.max(m, c.startSec + c.durationSec), 6);
           return { ...prev, clips: nextClips, durationSec: Number(maxEnd.toFixed(2)), updatedAt: Date.now() };
         });
-        setSelectedClipId(null);
+        selectSingleClip(null);
       }
     };
 
@@ -325,7 +400,8 @@ export const ProTimelineEditor: React.FC<ProTimelineEditorProps> = ({
   const addTextPresetToTimeline = (
     role: 'title' | 'subtitle' | 'lower_third' | 'caption' | 'credits',
     sampleText: string,
-    fontFamily = 'Plus Jakarta Sans'
+    fontFamily = 'Plus Jakarta Sans',
+    karaoke = false
   ) => {
     const newClip: TimelineClip = {
       id: `clip_txt_${crypto.randomUUID()}`,
@@ -358,7 +434,7 @@ export const ProTimelineEditor: React.FC<ProTimelineEditorProps> = ({
         gradientEnabled: false,
         gradientEndColor: '#10B981',
         outlineColor: '#000000',
-        outlineWidth: role === 'caption' ? 2 : 0,
+        outlineWidth: role === 'caption' ? 2.5 : 0,
         shadowBlur: 14,
         glowColor: '#10B981',
         letterSpacing: 1.5,
@@ -367,6 +443,8 @@ export const ProTimelineEditor: React.FC<ProTimelineEditorProps> = ({
         y: role === 'lower_third' || role === 'caption' ? 82 : 50,
         animation: role === 'lower_third' ? 'lower_third' : 'fade_up',
         role,
+        karaoke,
+        highlightColor: '#10B981',
       },
       keyframes: [],
     };
@@ -375,7 +453,7 @@ export const ProTimelineEditor: React.FC<ProTimelineEditorProps> = ({
       const maxEnd = nextClips.reduce((m, c) => Math.max(m, c.startSec + c.durationSec), 6);
       return { ...prev, clips: nextClips, durationSec: Number(maxEnd.toFixed(2)), updatedAt: Date.now() };
     });
-    setSelectedClipId(newClip.id);
+    selectSingleClip(newClip.id);
     setRightTab('text');
   };
 
@@ -482,13 +560,16 @@ export const ProTimelineEditor: React.FC<ProTimelineEditorProps> = ({
   };
 
   const handleDeleteClip = () => {
-    if (!selectedClip) return;
+    const delSet = new Set(
+      selectedClipIds.length > 0 ? selectedClipIds : selectedClip ? [selectedClip.id] : []
+    );
+    if (delSet.size === 0) return;
     onUpdateProject((prev) => {
-      const nextClips = prev.clips.filter((c) => c.id !== selectedClip.id);
+      const nextClips = prev.clips.filter((c) => !delSet.has(c.id));
       const maxEnd = nextClips.reduce((m, c) => Math.max(m, c.startSec + c.durationSec), 6);
       return { ...prev, clips: nextClips, durationSec: Number(maxEnd.toFixed(2)), updatedAt: Date.now() };
     });
-    setSelectedClipId(null);
+    selectSingleClip(null);
   };
 
   const toggleTrackProp = (trackId: string, prop: 'muted' | 'locked' | 'visible') => {
@@ -496,6 +577,44 @@ export const ProTimelineEditor: React.FC<ProTimelineEditorProps> = ({
       ...prev,
       tracks: prev.tracks.map((tr) => (tr.id === trackId ? { ...tr, [prop]: !tr[prop] } : tr)),
     }));
+  };
+
+  const handleAddTrack = (type: TrackType) => {
+    const count = project.tracks.filter((t) => t.type === type).length + 1;
+    const prefix = type === 'video' ? 'V' : type === 'audio' ? 'A' : type === 'text' ? 'T' : 'FX';
+    const labelMap: Record<TrackType, string> = {
+      video: 'Video Layer',
+      image: 'Photo Layer',
+      overlay: 'Overlay FX',
+      text: 'Captions / Titles',
+      audio: 'Audio Stem',
+    };
+    onUpdateProject((prev) => ({
+      ...prev,
+      tracks: [
+        ...prev.tracks,
+        {
+          id: `track_${type}_${Date.now()}`,
+          name: `${prefix}${count} · ${labelMap[type]}`,
+          type,
+          muted: false,
+          locked: false,
+          visible: true,
+        },
+      ],
+      updatedAt: Date.now(),
+    }));
+  };
+
+  const handleMoveTrack = (trackId: string, dir: -1 | 1) => {
+    onUpdateProject((prev) => {
+      const idx = prev.tracks.findIndex((t) => t.id === trackId);
+      const nextIdx = idx + dir;
+      if (idx < 0 || nextIdx < 0 || nextIdx >= prev.tracks.length) return prev;
+      const copy = [...prev.tracks];
+      [copy[idx], copy[nextIdx]] = [copy[nextIdx], copy[idx]];
+      return { ...prev, tracks: copy, updatedAt: Date.now() };
+    });
   };
 
   const timelineWidthPx = Math.max(800, Math.ceil((project.durationSec + 6) * pxPerSec));
@@ -802,6 +921,23 @@ export const ProTimelineEditor: React.FC<ProTimelineEditorProps> = ({
                   <button
                     type="button"
                     onClick={() =>
+                      addTextPresetToTimeline(
+                        'caption',
+                        'Word by word live karaoke captions',
+                        'Plus Jakarta Sans',
+                        true
+                      )
+                    }
+                    className="p-2.5 rounded-lg bg-[#0B0D11] border border-emerald-500/35 hover:border-emerald-400 text-left"
+                  >
+                    <div className="text-xs font-semibold text-emerald-400">
+                      Word-by-Word Karaoke Caption
+                    </div>
+                    <div className="text-[11px] text-slate-400">Timed pill word highlight</div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
                       addTextPresetToTimeline('title', 'নতুন গল্পের সূচনা', 'Noto Sans Bengali')
                     }
                     className="p-2.5 rounded-lg bg-[#0B0D11] border border-[#222734] hover:border-emerald-500 text-left"
@@ -1084,6 +1220,25 @@ export const ProTimelineEditor: React.FC<ProTimelineEditorProps> = ({
                       </div>
 
                       <div>
+                        <label className="block text-slate-400 mb-1">Speed Curve</label>
+                        <select
+                          value={selectedClip.speedCurve || 'constant'}
+                          onChange={(e) =>
+                            updateSelectedClip((c) => ({
+                              ...c,
+                              speedCurve: e.target.value as SpeedCurveMode,
+                            }))
+                          }
+                          className="w-full bg-[#0B0D11] border border-[#252B3B] rounded-lg px-2.5 py-1.5 text-white"
+                        >
+                          <option value="constant">Constant Speed</option>
+                          <option value="ramp_in">Ramp In (Slow → Fast)</option>
+                          <option value="ramp_out">Ramp Out (Fast → Slow)</option>
+                          <option value="pulse">Beat Pulse Curve</option>
+                        </select>
+                      </div>
+
+                      <div>
                         <label className="block text-slate-400 mb-1">Motion Preset</label>
                         <select
                           value={selectedClip.motionPreset}
@@ -1104,6 +1259,52 @@ export const ProTimelineEditor: React.FC<ProTimelineEditorProps> = ({
                           <option value="pulse_beat">Pulse Beat</option>
                           <option value="static">Static</option>
                         </select>
+                      </div>
+
+                      <div className="pt-2 border-t border-[#222734]">
+                        <div className="text-[11px] font-medium text-emerald-400 mb-1.5">
+                          Smart Reframe Focus (9:16 / 1:1)
+                        </div>
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <div className="flex justify-between text-[11px] text-slate-400">
+                              <span>Focus X</span>
+                              <span className="font-mono-tabular">{selectedClip.effects.subjectFocusX ?? 50}%</span>
+                            </div>
+                            <input
+                              type="range"
+                              min={0}
+                              max={100}
+                              value={selectedClip.effects.subjectFocusX ?? 50}
+                              onChange={(e) =>
+                                updateSelectedClip((c) => ({
+                                  ...c,
+                                  effects: { ...c.effects, subjectFocusX: Number(e.target.value) },
+                                }))
+                              }
+                              className="w-full accent-emerald-500"
+                            />
+                          </div>
+                          <div>
+                            <div className="flex justify-between text-[11px] text-slate-400">
+                              <span>Focus Y</span>
+                              <span className="font-mono-tabular">{selectedClip.effects.subjectFocusY ?? 45}%</span>
+                            </div>
+                            <input
+                              type="range"
+                              min={0}
+                              max={100}
+                              value={selectedClip.effects.subjectFocusY ?? 45}
+                              onChange={(e) =>
+                                updateSelectedClip((c) => ({
+                                  ...c,
+                                  effects: { ...c.effects, subjectFocusY: Number(e.target.value) },
+                                }))
+                              }
+                              className="w-full accent-emerald-500"
+                            />
+                          </div>
+                        </div>
                       </div>
 
                       <div className="flex items-center gap-2 pt-1">
@@ -1313,14 +1514,50 @@ export const ProTimelineEditor: React.FC<ProTimelineEditorProps> = ({
                           </div>
                         )}
                       </div>
+
+                      {/* AI Subject Cutout + WebGL2 Engine Status */}
+                      <div className="pt-2.5 border-t border-[#222734] flex flex-col gap-2">
+                        <label className="flex items-center justify-between text-slate-200 cursor-pointer">
+                          <span className="font-medium">AI Subject Background Cutout</span>
+                          <input
+                            type="checkbox"
+                            checked={Boolean(selectedClip.effects.aiBackgroundRemove)}
+                            onChange={(e) =>
+                              updateSelectedClip((c) => ({
+                                ...c,
+                                effects: { ...c.effects, aiBackgroundRemove: e.target.checked },
+                              }))
+                            }
+                            className="accent-emerald-500"
+                          />
+                        </label>
+                        <div className="text-[11px] text-slate-500">
+                          Pipeline: {isWebGL2FxSupported() ? 'WebGL2 GPU Shader' : 'Canvas 2D Pixel Fallback'}
+                        </div>
+                      </div>
                     </div>
                   )}
 
                   {rightTab === 'keyframes' && (
                     <div className="flex flex-col gap-3">
                       <p className="text-slate-400 leading-relaxed">
-                        Set animation keyframes at the current playhead offset inside this clip.
+                        Set animation keyframes with cubic-bezier easing at the current playhead offset.
                       </p>
+
+                      <div>
+                        <label className="block text-slate-400 mb-1">Easing Curve</label>
+                        <select
+                          value={newKeyframeEasing}
+                          onChange={(e) => setNewKeyframeEasing(e.target.value as KeyframeEasing)}
+                          className="w-full bg-[#0B0D11] border border-[#252B3B] rounded-lg px-2.5 py-1.5 text-white"
+                        >
+                          <option value="linear">Linear</option>
+                          <option value="ease-in">Ease In (Cubic)</option>
+                          <option value="ease-out">Ease Out (Cubic)</option>
+                          <option value="ease-in-out">Ease In-Out (Smooth)</option>
+                        </select>
+                      </div>
+
                       <button
                         type="button"
                         onClick={() => {
@@ -1340,6 +1577,7 @@ export const ProTimelineEditor: React.FC<ProTimelineEditorProps> = ({
                                 scale: c.transform.scale,
                                 rotation: c.transform.rotation,
                                 opacity: c.opacity,
+                                easing: newKeyframeEasing,
                               },
                             ],
                           }));
@@ -1352,9 +1590,9 @@ export const ProTimelineEditor: React.FC<ProTimelineEditorProps> = ({
                       {selectedClip.keyframes.length > 0 && (
                         <div className="divide-y divide-[#222734] border border-[#222734] rounded-lg">
                           {selectedClip.keyframes.map((kf) => (
-                            <div key={kf.id} className="p-2 flex items-center justify-between">
+                            <div key={kf.id} className="p-2 flex items-center justify-between gap-2">
                               <span className="font-mono-tabular text-slate-300">
-                                @{kf.timeOffsetSec}s · {kf.scale}x
+                                @{kf.timeOffsetSec}s · {kf.scale}x · {kf.easing || 'linear'}
                               </span>
                               <button
                                 type="button"
@@ -1497,6 +1735,40 @@ export const ProTimelineEditor: React.FC<ProTimelineEditorProps> = ({
                             />
                             <span>Gradient Text Fill</span>
                           </label>
+
+                          <div className="flex items-center justify-between gap-2 pt-1">
+                            <label className="flex items-center gap-2 text-emerald-400 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={Boolean(selectedClip.textConfig.karaoke)}
+                                onChange={(e) =>
+                                  updateSelectedClip((c) => ({
+                                    ...c,
+                                    textConfig: {
+                                      ...c.textConfig!,
+                                      karaoke: e.target.checked,
+                                      highlightColor: c.textConfig?.highlightColor || '#10B981',
+                                    },
+                                  }))
+                                }
+                                className="accent-emerald-500"
+                              />
+                              <span>Word-by-Word Karaoke</span>
+                            </label>
+                            {selectedClip.textConfig.karaoke && (
+                              <input
+                                type="color"
+                                value={selectedClip.textConfig.highlightColor || '#10B981'}
+                                onChange={(e) =>
+                                  updateSelectedClip((c) => ({
+                                    ...c,
+                                    textConfig: { ...c.textConfig!, highlightColor: e.target.value },
+                                  }))
+                                }
+                                className="w-8 h-6 rounded bg-[#0B0D11] border border-[#252B3B]"
+                              />
+                            )}
+                          </div>
                         </>
                       )}
                     </div>
@@ -1555,6 +1827,76 @@ export const ProTimelineEditor: React.FC<ProTimelineEditorProps> = ({
                           className="w-full accent-emerald-500"
                         />
                       </div>
+
+                      {/* Parametric 3-Band EQ */}
+                      <div className="pt-2 border-t border-[#222734] flex flex-col gap-2">
+                        <label className="block text-slate-300 font-medium">Parametric 3-Band EQ</label>
+                        <select
+                          value={selectedClip.eqPreset || 'flat'}
+                          onChange={(e) => {
+                            const preset = e.target.value as EQPresetType;
+                            const gains = getEQPresetGains(preset);
+                            updateSelectedClip((c) => ({
+                              ...c,
+                              eqPreset: preset,
+                              eqGainLow: gains.low,
+                              eqGainMid: gains.mid,
+                              eqGainHigh: gains.high,
+                            }));
+                          }}
+                          className="w-full bg-[#0B0D11] border border-[#252B3B] rounded-lg px-2.5 py-1.5 text-white"
+                        >
+                          <option value="flat">Flat (Default)</option>
+                          <option value="voice_clarity">Voice Clarity (+Presence)</option>
+                          <option value="bass_boost">Bass Boost (+Low Punch)</option>
+                          <option value="cinema_warm">Cinema Warm (-Harsh Highs)</option>
+                        </select>
+                        <div className="grid grid-cols-3 gap-2 text-[11px]">
+                          <div>
+                            <div className="text-slate-400">Low {selectedClip.eqGainLow ?? 0}dB</div>
+                            <input
+                              type="range"
+                              min={-12}
+                              max={12}
+                              step={1}
+                              value={selectedClip.eqGainLow ?? 0}
+                              onChange={(e) =>
+                                updateSelectedClip((c) => ({ ...c, eqGainLow: Number(e.target.value) }))
+                              }
+                              className="w-full accent-emerald-500"
+                            />
+                          </div>
+                          <div>
+                            <div className="text-slate-400">Mid {selectedClip.eqGainMid ?? 0}dB</div>
+                            <input
+                              type="range"
+                              min={-12}
+                              max={12}
+                              step={1}
+                              value={selectedClip.eqGainMid ?? 0}
+                              onChange={(e) =>
+                                updateSelectedClip((c) => ({ ...c, eqGainMid: Number(e.target.value) }))
+                              }
+                              className="w-full accent-emerald-500"
+                            />
+                          </div>
+                          <div>
+                            <div className="text-slate-400">High {selectedClip.eqGainHigh ?? 0}dB</div>
+                            <input
+                              type="range"
+                              min={-12}
+                              max={12}
+                              step={1}
+                              value={selectedClip.eqGainHigh ?? 0}
+                              onChange={(e) =>
+                                updateSelectedClip((c) => ({ ...c, eqGainHigh: Number(e.target.value) }))
+                              }
+                              className="w-full accent-emerald-500"
+                            />
+                          </div>
+                        </div>
+                      </div>
+
                       <button
                         type="button"
                         onClick={() => updateSelectedClip((c) => ({ ...c, muted: !c.muted }))}
@@ -1597,7 +1939,7 @@ export const ProTimelineEditor: React.FC<ProTimelineEditorProps> = ({
               {formatTimecode(currentTime)}
             </span>
             <span className="hidden xl:inline text-[11px] text-slate-500">
-              Space Play · J/K/L Scrub · S Split · Del Remove
+              Space Play · S Split · Shift+Click Multi · Ctrl+C/V Copy/Paste · Del Remove
             </span>
           </div>
 
@@ -1679,21 +2021,65 @@ export const ProTimelineEditor: React.FC<ProTimelineEditorProps> = ({
         {/* Tracks + Clips Grid */}
         <div className="flex overflow-x-auto">
           {/* Sticky Track Headers */}
-          <div className="w-40 sm:w-48 shrink-0 bg-[#101319] border-r border-[#222734] z-10 sticky left-0">
-            <div className="h-7 border-b border-[#222734] px-3 flex items-center text-[11px] text-slate-500">
-              Tracks
+          <div className="w-44 sm:w-52 shrink-0 bg-[#101319] border-r border-[#222734] z-10 sticky left-0">
+            <div className="h-7 border-b border-[#222734] px-2.5 flex items-center justify-between text-[11px] text-slate-500">
+              <span>Tracks</span>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => handleAddTrack('video')}
+                  title="Add Video Track"
+                  className="px-1.5 py-0.5 rounded bg-[#1B212E] hover:text-emerald-400 text-[10px] text-slate-300"
+                >
+                  +V
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleAddTrack('audio')}
+                  title="Add Audio Track"
+                  className="px-1.5 py-0.5 rounded bg-[#1B212E] hover:text-emerald-400 text-[10px] text-slate-300"
+                >
+                  +A
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleAddTrack('text')}
+                  title="Add Text Track"
+                  className="px-1.5 py-0.5 rounded bg-[#1B212E] hover:text-emerald-400 text-[10px] text-slate-300"
+                >
+                  +T
+                </button>
+              </div>
             </div>
-            {project.tracks.map((tr) => (
+            {project.tracks.map((tr, trIdx) => (
               <div
                 key={tr.id}
-                className="h-14 px-2.5 border-b border-[#1C212C] flex items-center justify-between gap-1"
+                className="h-14 px-2 border-b border-[#1C212C] flex items-center justify-between gap-1"
               >
                 <span className="text-[11px] font-medium text-slate-300 truncate">{tr.name}</span>
                 <div className="flex items-center gap-0.5 shrink-0">
                   <button
                     type="button"
+                    disabled={trIdx === 0}
+                    onClick={() => handleMoveTrack(tr.id, -1)}
+                    className="p-0.5 text-slate-500 hover:text-white disabled:opacity-25"
+                    title="Move Track Up"
+                  >
+                    <ChevronUp className="w-3 h-3" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={trIdx === project.tracks.length - 1}
+                    onClick={() => handleMoveTrack(tr.id, 1)}
+                    className="p-0.5 text-slate-500 hover:text-white disabled:opacity-25"
+                    title="Move Track Down"
+                  >
+                    <ChevronDown className="w-3 h-3" />
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => toggleTrackProp(tr.id, 'visible')}
-                    className="p-1 text-slate-400 hover:text-white"
+                    className="p-0.5 text-slate-400 hover:text-white"
                     title="Toggle Visibility"
                   >
                     {tr.visible ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3 text-rose-400" />}
@@ -1701,7 +2087,7 @@ export const ProTimelineEditor: React.FC<ProTimelineEditorProps> = ({
                   <button
                     type="button"
                     onClick={() => toggleTrackProp(tr.id, 'muted')}
-                    className="p-1 text-slate-400 hover:text-white"
+                    className="p-0.5 text-slate-400 hover:text-white"
                     title="Toggle Mute"
                   >
                     {tr.muted ? <VolumeX className="w-3 h-3 text-rose-400" /> : <Volume2 className="w-3 h-3" />}
@@ -1709,7 +2095,7 @@ export const ProTimelineEditor: React.FC<ProTimelineEditorProps> = ({
                   <button
                     type="button"
                     onClick={() => toggleTrackProp(tr.id, 'locked')}
-                    className="p-1 text-slate-400 hover:text-white"
+                    className="p-0.5 text-slate-400 hover:text-white"
                     title="Toggle Lock"
                   >
                     {tr.locked ? <Lock className="w-3 h-3 text-amber-400" /> : <Unlock className="w-3 h-3" />}
@@ -1747,7 +2133,7 @@ export const ProTimelineEditor: React.FC<ProTimelineEditorProps> = ({
               return (
                 <div key={tr.id} className="h-14 border-b border-[#1A1F2A] relative">
                   {laneClips.map((clip) => {
-                    const isSelected = clip.id === selectedClipId;
+                    const isSelected = clip.id === selectedClipId || selectedClipIds.includes(clip.id);
                     const leftPx = clip.startSec * pxPerSec;
                     const widthPx = Math.max(28, clip.durationSec * pxPerSec);
                     const colorClass =
@@ -1781,7 +2167,7 @@ export const ProTimelineEditor: React.FC<ProTimelineEditorProps> = ({
                         onPointerDown={(e) => {
                           if (tr.locked) return;
                           e.stopPropagation();
-                          setSelectedClipId(clip.id);
+                          toggleClipSelection(clip.id, e.shiftKey);
                           if (clip.type === 'text') setRightTab('text');
                           else if (clip.type === 'audio') setRightTab('audio');
                           dragRef.current = {

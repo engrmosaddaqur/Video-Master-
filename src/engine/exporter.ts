@@ -2,6 +2,7 @@ import { ExportProfile, MediaItem, ProjectData } from '../types/studio';
 import { getBuiltInAudioBuffer } from '../data/audioLibrary';
 import { getAspectDimensions, getCachedVideo, renderProjectFrame, syncVideoElementsAtTime } from './compositor';
 import { computeDuckingIntervals } from './lut';
+import { connectAudioWithEQ } from './timelineMath';
 
 export interface ExportProgress {
   phase: 'preparing' | 'rendering' | 'transcoding' | 'done';
@@ -129,7 +130,8 @@ export async function exportProjectVideo(
       gain.gain.setValueAtTime(baseVol, Math.max(startAt, endAt - Math.min(clip.fadeOutSec || 0.3, clip.durationSec * 0.4)));
       gain.gain.linearRampToValueAtTime(0.001, endAt);
 
-      src.connect(gain).connect(dest);
+      connectAudioWithEQ(audioCtx, src, gain, clip);
+      gain.connect(dest);
       src.start(startAt, clip.trimStartSec % audioBuffer.duration, clip.durationSec);
       activeAudioNodes.push(src);
     }
@@ -488,7 +490,8 @@ export async function exportProjectTurbo(
         gain.gain.setValueAtTime(baseVol, Math.max(startAt, endAt - Math.min(clip.fadeOutSec || 0.3, clip.durationSec * 0.4)));
         gain.gain.linearRampToValueAtTime(0.001, endAt);
 
-        src.connect(gain).connect(offlineCtx.destination);
+        connectAudioWithEQ(offlineCtx, src, gain, clip);
+        gain.connect(offlineCtx.destination);
         src.start(startAt, clip.trimStartSec % audioBuffer.duration, Math.max(0.1, endAt - startAt));
       }
     }

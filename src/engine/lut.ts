@@ -88,14 +88,33 @@ export function applyChromaAndLutToImageData(
   effects: VisualEffectConfig
 ): ImageData {
   const pixels = imgData.data;
+  const w = imgData.width;
+  const h = imgData.height;
   const useChroma = Boolean(effects.chromaKeyEnabled);
+  const useBgRemove = Boolean(effects.aiBackgroundRemove);
   const useLut = Boolean(effects.lutData && effects.lutSize && effects.lutData.length >= effects.lutSize ** 3 * 3);
 
-  if (!useChroma && !useLut) return imgData;
+  if (!useChroma && !useBgRemove && !useLut) return imgData;
 
   const [kr, kg, kb] = hexToRgb(effects.chromaKeyColor || '#00B140');
   const tol = Math.max(8, Math.min(180, Number(effects.chromaKeyTolerance ?? 58)));
   const softEdge = Math.max(12, tol * 0.35);
+
+  // Sample border background color for AI Subject Cutout fallback
+  let bgR = pixels[0] ?? 0;
+  let bgG = pixels[1] ?? 0;
+  let bgB = pixels[2] ?? 0;
+  if (useBgRemove && w > 4 && h > 4) {
+    const corners = [
+      0,
+      (w - 1) * 4,
+      ((h - 1) * w) * 4,
+      ((h - 1) * w + (w - 1)) * 4,
+    ];
+    bgR = Math.round(corners.reduce((acc, idx) => acc + pixels[idx], 0) / 4);
+    bgG = Math.round(corners.reduce((acc, idx) => acc + pixels[idx + 1], 0) / 4);
+    bgB = Math.round(corners.reduce((acc, idx) => acc + pixels[idx + 2], 0) / 4);
+  }
 
   const lut = effects.lutData || [];
   const lutSize = effects.lutSize || 0;
@@ -118,6 +137,19 @@ export function applyChromaAndLutToImageData(
       } else if (dist < tol + softEdge) {
         const factor = (dist - tol) / softEdge;
         pixels[i + 3] = Math.round(pixels[i + 3] * factor);
+      }
+    }
+
+    if (useBgRemove) {
+      const pxIdx = i / 4;
+      const nx = (pxIdx % w) / Math.max(1, w) - 0.5;
+      const ny = Math.floor(pxIdx / w) / Math.max(1, h) - 0.45;
+      const centerDist = Math.sqrt(nx * nx * 1.4 + ny * ny);
+      const colorDist = Math.sqrt((r - bgR) ** 2 + (g - bgG) ** 2 + (b - bgB) ** 2);
+      if (centerDist > 0.34 && colorDist < 58) {
+        const fade = Math.max(0, (colorDist - 26) / 32) * Math.max(0, (0.48 - centerDist) / 0.14);
+        pixels[i + 3] = Math.round(pixels[i + 3] * Math.min(1, fade));
+        if (pixels[i + 3] === 0) continue;
       }
     }
 

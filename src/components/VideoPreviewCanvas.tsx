@@ -16,6 +16,7 @@ import {
   syncVideoElementsAtTime,
 } from '../engine/compositor';
 import { getBuiltInAudioBuffer } from '../data/audioLibrary';
+import { connectAudioWithEQ } from '../engine/timelineMath';
 
 interface VideoPreviewCanvasProps {
   project: ProjectData;
@@ -52,9 +53,11 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
   const [muted, setMuted] = useState(false);
   const [previewQuality, setPreviewQuality] = useState<'auto' | '720p' | '480p'>('720p');
 
-  // Web Audio playback manager for live preview sync
+  // Web Audio playback manager + live VU AnalyserNode for preview sync
   const audioCtxRef = useRef<AudioContext | null>(null);
+  const analyserRef = useRef<AnalyserNode | null>(null);
   const audioNodesRef = useRef<AudioBufferSourceNode[]>([]);
+  const [vuLevel, setVuLevel] = useState(0);
   const timeRef = useRef(currentTime);
   timeRef.current = currentTime;
 
@@ -80,6 +83,14 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
     if (ctx.state === 'suspended') {
       await ctx.resume().catch(() => {});
     }
+    if (!analyserRef.current) {
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 128;
+      analyser.smoothingTimeConstant = 0.72;
+      analyser.connect(ctx.destination);
+      analyserRef.current = analyser;
+    }
+    const analyserDest = analyserRef.current;
 
     const trackMuteMap = new Map<string, boolean>();
     project.tracks.forEach((tr) => trackMuteMap.set(tr.id, tr.muted));
@@ -139,7 +150,8 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         }
       }
 
-      src.connect(gain).connect(ctx.destination);
+      connectAudioWithEQ(ctx, src, gain, clip);
+      gain.connect(analyserDest);
 
       const delay = Math.max(0, clip.startSec - startOffsetSec);
       const offsetInClip = Math.max(0, startOffsetSec - clip.startSec);
@@ -216,12 +228,25 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
         }
       }
 
+      if (isPlaying && !muted && analyserRef.current) {
+        const buf = new Uint8Array(analyserRef.current.frequencyBinCount);
+        analyserRef.current.getByteTimeDomainData(buf);
+        let peak = 0;
+        for (let i = 0; i < buf.length; i++) {
+          const v = Math.abs(buf[i] - 128) / 128;
+          if (v > peak) peak = v;
+        }
+        setVuLevel(Math.min(1, peak * 1.8));
+      } else if (!isPlaying || muted) {
+        setVuLevel((prev) => (prev > 0.01 ? 0 : prev));
+      }
+
       rafId = requestAnimationFrame(draw);
     };
 
     rafId = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(rafId);
-  }, [project, mediaMap, isPlaying, loop, previewQuality]);
+  }, [project, mediaMap, isPlaying, loop, previewQuality, muted]);
 
   const dims = getAspectDimensions(
     project.aspectRatio,
@@ -368,7 +393,23 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
             </button>
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-2">
+            {/* Live Audio VU Meter */}
+            <div
+              title="Live Audio Output Level"
+              className="hidden sm:flex items-center gap-1 px-2 py-1 rounded bg-[#0B0D11] border border-[#222734]"
+            >
+              <span className="text-[10px] font-mono-tabular text-slate-500">VU</span>
+              <div className="w-16 h-1.5 bg-[#1D222E] rounded-full overflow-hidden">
+                <div
+                  className={`h-full transition-all duration-75 ${
+                    vuLevel > 0.85 ? 'bg-rose-500' : vuLevel > 0.6 ? 'bg-amber-400' : 'bg-emerald-500'
+                  }`}
+                  style={{ width: `${Math.round(vuLevel * 100)}%` }}
+                />
+              </div>
+            </div>
+
             <button
               type="button"
               onClick={() => setLoop((v) => !v)}

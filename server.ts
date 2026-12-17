@@ -1,5 +1,6 @@
 import express from 'express';
 import dotenv from 'dotenv';
+import http from 'http';
 import path from 'path';
 import fs from 'fs';
 import os from 'os';
@@ -666,11 +667,15 @@ app.post(
 
 async function startServer() {
   await checkFfmpeg();
+  const httpServer = http.createServer(app);
 
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: process.env.DISABLE_HMR === 'true' ? false : { server: httpServer },
+      },
       appType: 'custom',
     });
     app.use(vite.middlewares);
@@ -697,7 +702,7 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`VIDEO MASTER studio server listening on http://0.0.0.0:${PORT}`);
   });
 }
