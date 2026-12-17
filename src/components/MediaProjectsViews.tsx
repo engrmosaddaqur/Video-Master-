@@ -1,0 +1,668 @@
+import React, { useRef, useState } from 'react';
+import {
+  Camera,
+  Copy,
+  Download,
+  Film,
+  FolderOpen,
+  Heart,
+  Image as ImageIcon,
+  Music,
+  Play,
+  Plus,
+  Sparkles,
+  Trash2,
+  Upload,
+  Wand2,
+} from 'lucide-react';
+import { MediaItem, ProjectData, StudioView, VideoTemplate } from '../types/studio';
+import { TEMPLATE_LIBRARY } from '../data/templates';
+
+interface HomeDashboardProps {
+  projects: ProjectData[];
+  onNavigate: (view: StudioView) => void;
+  onSelectTemplateAndStart: (tpl: VideoTemplate) => void;
+  onOpenProject: (proj: ProjectData) => void;
+}
+
+export const HomeDashboardView: React.FC<HomeDashboardProps> = ({
+  projects,
+  onNavigate,
+  onSelectTemplateAndStart,
+  onOpenProject,
+}) => {
+  const recommended = TEMPLATE_LIBRARY.filter((t) => t.isRecommended).slice(0, 4);
+  const trending = TEMPLATE_LIBRARY.filter((t) => t.isTrending).slice(0, 4);
+  const slideshow = TEMPLATE_LIBRARY.filter((t) => t.category === 'slideshow').slice(0, 4);
+  const social = TEMPLATE_LIBRARY.filter((t) => t.category === 'social').slice(0, 4);
+  const cinematic = TEMPLATE_LIBRARY.filter((t) => t.category === 'cinematic').slice(0, 4);
+
+  const renderTemplateRow = (title: string, items: VideoTemplate[], onViewAll: () => void) => (
+    <section className="flex flex-col gap-3">
+      <div className="flex items-center justify-between">
+        <h2 className="text-base font-semibold text-white">{title}</h2>
+        <button
+          type="button"
+          onClick={onViewAll}
+          className="text-xs font-medium text-emerald-400 hover:text-emerald-300"
+        >
+          View all
+        </button>
+      </div>
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+        {items.map((tpl) => (
+          <button
+            key={tpl.id}
+            type="button"
+            onClick={() => onSelectTemplateAndStart(tpl)}
+            className="group text-left bg-[#13161D] border border-[#222734] hover:border-emerald-500/70 rounded-xl overflow-hidden transition-colors"
+          >
+            <div className="relative aspect-video bg-[#0B0D11] overflow-hidden">
+              <img
+                src={tpl.previewImage}
+                alt={tpl.name}
+                referrerPolicy="no-referrer"
+                className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+              />
+              <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/20 to-transparent" />
+              <div className="absolute bottom-2.5 left-3 right-3">
+                <div className="text-[11px] text-slate-300 font-mono-tabular">
+                  {tpl.subCategory} · {tpl.defaultAspectRatio} · {tpl.defaultDurationSec}s
+                </div>
+                <div className="text-sm font-semibold text-white truncate">{tpl.name}</div>
+              </div>
+            </div>
+          </button>
+        ))}
+      </div>
+    </section>
+  );
+
+  return (
+    <div className="flex flex-col gap-7">
+      {/* Quick Create Hero Workspace Strip */}
+      <section className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch bg-[#13161D] border border-[#222734] rounded-2xl overflow-hidden">
+        <div className="lg:col-span-7 p-6 sm:p-8 flex flex-col justify-between gap-5">
+          <div className="max-w-xl">
+            <p className="text-xs font-medium text-emerald-400 mb-2">
+              VIDEO MASTER · Automatic & Professional Studio
+            </p>
+            <h1 className="text-2xl sm:text-4xl font-bold text-white tracking-tight text-balance">
+              Create Videos. Instantly. Professionally.
+            </h1>
+            <p className="text-sm text-slate-400 mt-3 leading-relaxed">
+              Choose from {TEMPLATE_LIBRARY.length} customizable video templates, drop in photos or clips, pair royalty-free music and English or Bengali typography, and export real MP4 video files.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => onNavigate('auto')}
+              className="min-h-[44px] px-5 py-2.5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold rounded-xl flex items-center gap-2 transition-colors whitespace-nowrap shrink-0"
+            >
+              <Wand2 className="w-4 h-4" />
+              <span>Quick Create Video</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onNavigate('editor')}
+              className="min-h-[44px] px-4 py-2.5 bg-[#1B202C] hover:bg-[#232A3A] text-white text-xs font-semibold rounded-xl border border-[#2A3142] flex items-center gap-2 whitespace-nowrap shrink-0"
+            >
+              <Film className="w-4 h-4 text-emerald-400" />
+              <span>Pro Timeline Editor</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onNavigate('ai')}
+              className="min-h-[44px] px-4 py-2.5 bg-[#1B202C] hover:bg-[#232A3A] text-white text-xs font-semibold rounded-xl border border-[#2A3142] flex items-center gap-2 whitespace-nowrap shrink-0"
+            >
+              <Sparkles className="w-4 h-4 text-emerald-400" />
+              <span>AI Video Director</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="lg:col-span-5 relative min-h-[220px] bg-[#0B0D11]">
+          <img
+            src={TEMPLATE_LIBRARY[0].previewImage}
+            alt="VIDEO MASTER Studio Showcase"
+            referrerPolicy="no-referrer"
+            className="w-full h-full object-cover"
+          />
+          <div className="absolute inset-0 bg-gradient-to-r from-[#13161D] via-transparent to-transparent hidden lg:block" />
+          <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-transparent" />
+          <div className="absolute bottom-4 left-4 right-4 flex items-center justify-between text-xs text-slate-200">
+            <span>{TEMPLATE_LIBRARY.length} Built-In Templates</span>
+            <span className="font-mono-tabular">480p – 4K Export</span>
+          </div>
+        </div>
+      </section>
+
+      {/* Recent Projects */}
+      {projects.length > 0 && (
+        <section className="flex flex-col gap-3">
+          <div className="flex items-center justify-between">
+            <h2 className="text-base font-semibold text-white">Recent Projects</h2>
+            <button
+              type="button"
+              onClick={() => onNavigate('projects')}
+              className="text-xs font-medium text-emerald-400 hover:text-emerald-300"
+            >
+              Manage all
+            </button>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            {projects.slice(0, 4).map((proj) => (
+              <button
+                key={proj.id}
+                type="button"
+                onClick={() => onOpenProject(proj)}
+                className="text-left p-3.5 bg-[#13161D] border border-[#222734] hover:border-emerald-500/60 rounded-xl flex items-center justify-between gap-3"
+              >
+                <div className="min-w-0">
+                  <div className="text-sm font-semibold text-white truncate">{proj.name}</div>
+                  <div className="text-xs text-slate-400 font-mono-tabular mt-0.5">
+                    {proj.aspectRatio} · {proj.durationSec.toFixed(1)}s · {proj.clips.length} clips
+                  </div>
+                </div>
+                <Play className="w-4 h-4 text-emerald-400 shrink-0" />
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {renderTemplateRow('Recommended Templates', recommended, () => onNavigate('templates'))}
+      {renderTemplateRow('Trending Video Styles', trending, () => onNavigate('templates'))}
+      {renderTemplateRow('Photo Slideshow', slideshow, () => onNavigate('templates'))}
+      {renderTemplateRow('Social Media Videos', social, () => onNavigate('templates'))}
+      {renderTemplateRow('Cinematic Videos', cinematic, () => onNavigate('templates'))}
+    </div>
+  );
+};
+
+interface MediaLibraryViewProps {
+  mediaLibrary: MediaItem[];
+  onImportFiles: (files: FileList | File[]) => Promise<MediaItem[]>;
+  onToggleFavorite: (id: string) => void;
+  onDeleteMedia: (id: string) => void;
+}
+
+export const MediaLibraryView: React.FC<MediaLibraryViewProps> = ({
+  mediaLibrary,
+  onImportFiles,
+  onToggleFavorite,
+  onDeleteMedia,
+}) => {
+  const [filter, setFilter] = useState<'all' | 'image' | 'video' | 'audio' | 'favorites'>('all');
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const cameraInputRef = useRef<HTMLInputElement | null>(null);
+
+  const filtered = mediaLibrary.filter((m) => {
+    if (filter === 'favorites') return m.isFavorite;
+    if (filter !== 'all') return m.type === filter;
+    return true;
+  });
+
+  return (
+    <div className="flex flex-col gap-5">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="text-xl sm:text-2xl font-bold text-white tracking-tight">Media Library</h1>
+          <p className="text-sm text-slate-400 mt-0.5">
+            Import JPG, PNG, WEBP, MP4, MOV, WEBM, MP3, WAV, AAC, M4A, and OGG assets locally
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            className="min-h-[42px] px-4 py-2 bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold rounded-lg flex items-center gap-1.5"
+          >
+            <Upload className="w-4 h-4" />
+            <span>Import Media</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => cameraInputRef.current?.click()}
+            className="min-h-[42px] px-3.5 py-2 bg-[#1B202C] hover:bg-[#242B3B] text-white text-xs font-semibold rounded-lg border border-[#2A3142] flex items-center gap-1.5"
+          >
+            <Camera className="w-4 h-4 text-emerald-400" />
+            <span>Capture</span>
+          </button>
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            accept="image/*,video/*,audio/*"
+            className="hidden"
+            onChange={(e) => {
+              if (e.target.files) onImportFiles(e.target.files);
+            }}
+          />
+          <input
+            ref={cameraInputRef}
+            type="file"
+            accept="image/*,video/*"
+            capture="environment"
+            className="hidden"
+            onChange={(e) => {
+              if (e.target.files) onImportFiles(e.target.files);
+            }}
+          />
+        </div>
+      </div>
+
+      <div className="flex items-center gap-1.5 overflow-x-auto">
+        {(
+          [
+            { id: 'all', label: `All (${mediaLibrary.length})` },
+            { id: 'image', label: 'Photos' },
+            { id: 'video', label: 'Videos' },
+            { id: 'audio', label: 'Audio' },
+            { id: 'favorites', label: 'Favorites' },
+          ] as const
+        ).map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            onClick={() => setFilter(tab.id)}
+            className={`px-3.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 ${
+              filter === tab.id
+                ? 'bg-emerald-500 text-slate-950 font-semibold'
+                : 'bg-[#13161D] text-slate-300 border border-[#222734]'
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
+      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3.5">
+        {filtered.map((item) => (
+          <div
+            key={item.id}
+            className="bg-[#13161D] border border-[#222734] rounded-xl overflow-hidden flex flex-col"
+          >
+            <div className="relative aspect-video bg-[#0B0D11]">
+              {item.thumbnailUrl ? (
+                <img src={item.thumbnailUrl} alt={item.name} className="w-full h-full object-cover" />
+              ) : (
+                <div className="w-full h-full flex items-center justify-center text-slate-500">
+                  {item.type === 'audio' ? (
+                    <Music className="w-6 h-6" />
+                  ) : item.type === 'video' ? (
+                    <Film className="w-6 h-6" />
+                  ) : (
+                    <ImageIcon className="w-6 h-6" />
+                  )}
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={() => onToggleFavorite(item.id)}
+                className="absolute top-1.5 right-1.5 p-1.5 rounded-lg bg-black/60 text-white hover:text-rose-400"
+                title="Favorite"
+              >
+                <Heart
+                  className={`w-3.5 h-3.5 ${item.isFavorite ? 'fill-rose-500 text-rose-500' : ''}`}
+                />
+              </button>
+            </div>
+
+            <div className="p-2.5 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-xs font-medium text-white truncate">{item.name}</div>
+                <div className="text-[10px] text-slate-400 font-mono-tabular mt-0.5">
+                  {item.type.toUpperCase()} · {(item.sizeBytes / 1024).toFixed(0)} KB
+                </div>
+              </div>
+              {!item.isBuiltIn && (
+                <button
+                  type="button"
+                  onClick={() => onDeleteMedia(item.id)}
+                  className="p-1 text-slate-400 hover:text-rose-400 shrink-0"
+                  title="Delete Asset"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+};
+
+interface ProjectsManagerProps {
+  projects: ProjectData[];
+  currentProjectId: string;
+  onCreateNew: () => void;
+  onOpenProject: (proj: ProjectData) => void;
+  onDuplicateProject: (proj: ProjectData) => void;
+  onRenameProject: (id: string, name: string) => void;
+  onDeleteProject: (id: string) => void;
+  onImportProjectJSON: (file: File) => void;
+}
+
+export const ProjectsManagerView: React.FC<ProjectsManagerProps> = ({
+  projects,
+  currentProjectId,
+  onCreateNew,
+  onOpenProject,
+  onDuplicateProject,
+  onRenameProject,
+  onDeleteProject,
+  onImportProjectJSON,
+}) => {
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editName, setEditName] = useState('');
+  const jsonInputRef = useRef<HTMLInputElement | null>(null);
+
+  const exportProjectFile = (proj: ProjectData) => {
+    const blob = new Blob([JSON.stringify(proj, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${proj.name.replace(/\s+/g, '_')}.vmproj.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  return (
+    <div className="flex flex-col gap-5">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
+            Projects & Autosave Recovery
+          </h1>
+          <p className="text-sm text-slate-400 mt-0.5">
+            Save, reopen, duplicate, or export `.vmproj.json` project timelines locally
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => jsonInputRef.current?.click()}
+            className="min-h-[42px] px-4 py-2 bg-[#1B202C] hover:bg-[#242B3B] text-white text-xs font-semibold rounded-lg border border-[#2A3142] flex items-center gap-1.5"
+          >
+            <FolderOpen className="w-4 h-4 text-emerald-400" />
+            <span>Open .vmproj.json</span>
+          </button>
+          <input
+            ref={jsonInputRef}
+            type="file"
+            accept=".json,.vmproj.json"
+            className="hidden"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) onImportProjectJSON(f);
+            }}
+          />
+
+          <button
+            type="button"
+            onClick={onCreateNew}
+            className="min-h-[42px] px-4 py-2 bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold rounded-lg flex items-center gap-1.5"
+          >
+            <Plus className="w-4 h-4" />
+            <span>New Project</span>
+          </button>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+        {projects.map((proj) => {
+          const isCurrent = proj.id === currentProjectId;
+          return (
+            <div
+              key={proj.id}
+              className={`bg-[#13161D] border rounded-xl p-4 flex flex-col justify-between gap-4 ${
+                isCurrent ? 'border-emerald-500' : 'border-[#222734]'
+              }`}
+            >
+              <div>
+                {editingId === proj.id ? (
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={editName}
+                      onChange={(e) => setEditName(e.target.value)}
+                      className="flex-1 bg-[#0B0D11] border border-emerald-500 rounded px-2 py-1 text-sm text-white"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (editName.trim()) onRenameProject(proj.id, editName.trim());
+                        setEditingId(null);
+                      }}
+                      className="px-2.5 py-1 bg-emerald-500 text-slate-950 text-xs font-semibold rounded"
+                    >
+                      Save
+                    </button>
+                  </div>
+                ) : (
+                  <div className="flex items-start justify-between gap-2">
+                    <h3
+                      onDoubleClick={() => {
+                        setEditingId(proj.id);
+                        setEditName(proj.name);
+                      }}
+                      className="text-sm font-semibold text-white cursor-pointer"
+                      title="Double-click to rename"
+                    >
+                      {proj.name}
+                    </h3>
+                    {isCurrent && (
+                      <span className="text-[11px] font-medium text-emerald-400 shrink-0">
+                        Active
+                      </span>
+                    )}
+                  </div>
+                )}
+
+                <div className="text-xs text-slate-400 font-mono-tabular mt-1.5">
+                  {proj.aspectRatio} · {proj.durationSec.toFixed(1)}s · {proj.clips.length} clips
+                </div>
+                <div className="text-[11px] text-slate-500 mt-1">
+                  Updated {new Date(proj.updatedAt).toLocaleString()}
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-2 pt-3 border-t border-[#1E2430]">
+                <button
+                  type="button"
+                  onClick={() => onOpenProject(proj)}
+                  className="px-3 py-1.5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold rounded-lg"
+                >
+                  Open
+                </button>
+
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingId(proj.id);
+                      setEditName(proj.name);
+                    }}
+                    className="px-2 py-1 text-xs text-slate-300 hover:text-white"
+                  >
+                    Rename
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onDuplicateProject(proj)}
+                    className="p-1.5 text-slate-300 hover:text-white"
+                    title="Duplicate"
+                  >
+                    <Copy className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => exportProjectFile(proj)}
+                    className="p-1.5 text-slate-300 hover:text-emerald-400"
+                    title="Save .vmproj.json"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                  </button>
+                  {projects.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => onDeleteProject(proj.id)}
+                      className="p-1.5 text-slate-400 hover:text-rose-400"
+                      title="Delete Project"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+};
+
+interface SettingsViewProps {
+  ffmpegAvailable: boolean;
+  aiAvailable: boolean;
+}
+
+export const SettingsAndBlueprintView: React.FC<SettingsViewProps> = ({
+  ffmpegAvailable,
+  aiAvailable,
+}) => {
+  const downloadWorkflow = (filename: string, content: string) => {
+    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const androidYml = `name: VIDEO MASTER Android CI
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.24.0'
+      - run: flutter pub get
+      - run: flutter analyze
+      - run: flutter test
+      - run: flutter build apk --release
+      - run: flutter build appbundle --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: video-master-android
+          path: build/app/outputs/
+`;
+
+  const windowsYml = `name: VIDEO MASTER Windows CI
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.24.0'
+      - run: flutter config --enable-windows-desktop
+      - run: flutter pub get
+      - run: flutter test
+      - run: flutter build windows --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: video-master-windows-x64
+          path: build/windows/x64/runner/Release/
+`;
+
+  return (
+    <div className="flex flex-col gap-5 max-w-4xl">
+      <div>
+        <h1 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
+          Studio Settings & Cross-Platform Build Blueprint
+        </h1>
+        <p className="text-sm text-slate-400 mt-0.5">
+          VIDEO MASTER v1.0 · Developer: Mosaddaq
+        </p>
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <div className="bg-[#13161D] border border-[#222734] rounded-xl p-4">
+          <div className="text-xs text-slate-400">Video Rendering & Encoding</div>
+          <div className="text-sm font-semibold text-white mt-1">
+            {ffmpegAvailable
+              ? 'FFmpeg H.264 / H.265 / MOV Server Pipeline Active'
+              : 'Browser WebM VP9/Opus Pipeline Active'}
+          </div>
+          <p className="text-xs text-slate-400 mt-1.5">
+            Real-time Canvas + Web Audio frame rendering with server-side FFmpeg MP4 transcoding.
+          </p>
+        </div>
+
+        <div className="bg-[#13161D] border border-[#222734] rounded-xl p-4">
+          <div className="text-xs text-slate-400">AI Video Assistant</div>
+          <div className="text-sm font-semibold text-white mt-1">
+            {aiAvailable ? 'Gemini Interactions API Connected' : 'Offline Mode (API Key Optional)'}
+          </div>
+          <p className="text-xs text-slate-400 mt-1.5">
+            All template creation, multi-track editing, Audio Studio, and video export work 100% offline.
+          </p>
+        </div>
+      </div>
+
+      <div className="bg-[#13161D] border border-[#222734] rounded-xl p-5 flex flex-col gap-3">
+        <h2 className="text-sm font-semibold text-white">
+          GitHub Actions Workflows (Android APK/AAB & Windows EXE)
+        </h2>
+        <p className="text-xs text-slate-400 leading-relaxed">
+          Download ready-to-commit CI/CD workflow files for building Android APK/AppBundle and Windows Desktop release packages via Flutter + GitHub Actions.
+        </p>
+        <div className="flex flex-wrap gap-2.5 pt-1">
+          <button
+            type="button"
+            onClick={() => downloadWorkflow('android-build.yml', androidYml)}
+            className="px-4 py-2 bg-[#1B202C] hover:bg-[#242B3B] text-emerald-400 text-xs font-semibold rounded-lg border border-[#2A3142] flex items-center gap-1.5"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>Download android-build.yml</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => downloadWorkflow('windows-build.yml', windowsYml)}
+            className="px-4 py-2 bg-[#1B202C] hover:bg-[#242B3B] text-emerald-400 text-xs font-semibold rounded-lg border border-[#2A3142] flex items-center gap-1.5"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>Download windows-build.yml</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};

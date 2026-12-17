@@ -1,0 +1,6 @@
+{
+  "name": "VIDEO MASTER",
+  "description": "Professional AI-Assisted Automatic Video Creation & Editing Studio — Create Videos. Instantly. Professionally.",
+  "requestFramePermissions": ["microphone", "camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
