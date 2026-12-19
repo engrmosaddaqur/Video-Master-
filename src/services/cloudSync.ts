@@ -15,7 +15,7 @@ import {
 } from 'firebase/firestore';
 import { getDownloadURL, ref as storageRef, uploadBytes } from 'firebase/storage';
 import { db, handleFirestoreError, OperationType, storage } from '../firebase';
-import { AspectRatio, BrandKit, MediaItem, ProjectData } from '../types/studio';
+import { AspectRatio, BrandKit, MediaItem, ProjectData, VideoTemplate } from '../types/studio';
 
 const VALID_ID_RE = /^[a-zA-Z0-9_-]+$/;
 const VALID_ASPECTS: AspectRatio[] = ['16:9', '9:16', '1:1', '4:5', '4:3', 'custom'];
@@ -111,6 +111,7 @@ export async function saveProjectToCloud(user: User, project: ProjectData): Prom
     customHeight: project.customHeight || 720,
     mediaIds: (project.mediaIds || []).slice(0, 200),
     autoConfig: project.autoConfig,
+    ...(project.cloudMediaLinks ? { cloudMediaLinks: project.cloudMediaLinks } : {}),
     tracks: project.tracks,
     clips: safeClips,
   });
@@ -177,6 +178,7 @@ export async function loadCloudProjects(user: User): Promise<ProjectData[]> {
         durationSec: Number(data.durationSec) || 15,
         mediaIds: Array.isArray(p.mediaIds) ? p.mediaIds : [],
         autoConfig: p.autoConfig!,
+        cloudMediaLinks: p.cloudMediaLinks,
         tracks: Array.isArray(p.tracks) ? p.tracks : [],
         clips: Array.isArray(p.clips) ? p.clips : [],
         createdAt: createdTs,
@@ -279,4 +281,116 @@ export async function uploadMediaToCloudStorage(user: User, media: MediaItem): P
   const fileRef = storageRef(storage, `users/${user.uid}/media/${toValidFirestoreId(media.id)}_${safeFileName}`);
   await uploadBytes(fileRef, blob, { contentType: media.mimeType || 'application/octet-stream' });
   return getDownloadURL(fileRef);
+}
+
+export async function saveCustomTemplateToCloud(user: User, tpl: VideoTemplate): Promise<void> {
+  if (!user.uid || !user.emailVerified) return;
+  const safeId = toValidFirestoreId(tpl.id);
+  const docPath = `users/${user.uid}/customTemplates/${safeId}`;
+  const docRef = doc(db, 'users', user.uid, 'customTemplates', safeId);
+
+  const safeName = (tpl.name || 'Custom Template').trim().slice(0, 100) || 'Custom Template';
+  const validCategories = ['slideshow', 'cinematic', 'social', 'business', 'montage', 'fx'];
+  const safeCategory = validCategories.includes(tpl.category) ? tpl.category : 'slideshow';
+  const safeAspect: AspectRatio = VALID_ASPECTS.includes(tpl.defaultAspectRatio)
+    ? tpl.defaultAspectRatio
+    : '16:9';
+  const templateData = sanitizeForFirestore({ ...tpl, id: safeId, name: safeName, category: safeCategory, defaultAspectRatio: safeAspect });
+
+  try {
+    const snap = await getDoc(docRef);
+    if (!snap.exists()) {
+      await setDoc(docRef, {
+        id: safeId,
+        ownerId: user.uid,
+        name: safeName,
+        category: safeCategory,
+        defaultAspectRatio: safeAspect,
+        templateData,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(docRef, {
+        name: safeName,
+        category: safeCategory,
+        defaultAspectRatio: safeAspect,
+        templateData,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, docPath);
+  }
+}
+
+export async function loadCustomTemplatesFromCloud(user: User): Promise<VideoTemplate[]> {
+  if (!user.uid || !user.emailVerified) return [];
+  const path = `users/${user.uid}/customTemplates`;
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'users', user.uid, 'customTemplates'), orderBy('updatedAt', 'desc'), limit(40))
+    );
+    return snap.docs
+      .map((d) => {
+        const data = d.data() as Record<string, unknown>;
+        return data.templateData as VideoTemplate | undefined;
+      })
+      .filter((tpl): tpl is VideoTemplate => Boolean(tpl && tpl.id && tpl.name));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function deleteCustomTemplateFromCloud(user: User, templateId: string): Promise<void> {
+  if (!user.uid || !user.emailVerified) return;
+  const safeId = toValidFirestoreId(templateId);
+  const path = `users/${user.uid}/customTemplates/${safeId}`;
+  try {
+    await deleteDoc(doc(db, 'users', user.uid, 'customTemplates', safeId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+/**
+ * Rehydrates missing local media assets from cloudUrl metadata when opening a cloud-synced project.
+ */
+export async function relinkCloudMediaForProject(
+  project: ProjectData,
+  existingLibrary: MediaItem[],
+  onHydrateMedia: (item: MediaItem) => Promise<void>
+): Promise<number> {
+  const existingIds = new Set(existingLibrary.map((m) => m.id));
+  const links = project.cloudMediaLinks || {};
+  let restored = 0;
+
+  for (const [mediaId, meta] of Object.entries(links)) {
+    if (existingIds.has(mediaId) || !meta?.url) continue;
+    try {
+      const resp = await fetch(meta.url);
+      if (!resp.ok) continue;
+      const blob = await resp.blob();
+      const objectUrl = URL.createObjectURL(blob);
+      const item: MediaItem = {
+        id: mediaId,
+        name: meta.name || mediaId,
+        type: meta.type || 'image',
+        mimeType: meta.mimeType || blob.type || 'application/octet-stream',
+        url: objectUrl,
+        cloudUrl: meta.url,
+        thumbnailUrl: meta.type === 'image' ? objectUrl : undefined,
+        sizeBytes: blob.size,
+        createdAt: Date.now(),
+        isFavorite: false,
+        blob,
+      };
+      await onHydrateMedia(item);
+      restored += 1;
+    } catch {
+      // Skip unreachable assets gracefully
+    }
+  }
+
+  return restored;
 }

@@ -1,5 +1,6 @@
-import { VisualEffectConfig } from '../types/studio';
+import { TransitionType, VisualEffectConfig } from '../types/studio';
 import { applyChromaAndLutToImageData } from './lut';
+import { sampleBorderBackgroundColor } from './smartVision';
 
 interface WebGLFxState {
   canvas: HTMLCanvasElement;
@@ -251,6 +252,9 @@ export function processClipWithWebGLFx(
       gl.uniform1i(gl.getUniformLocation(program, 'u_lut'), 1);
     }
 
+    const borderBg = eff.aiBackgroundRemove
+      ? sampleBorderBackgroundColor(source)
+      : { r: 0.12, g: 0.14, b: 0.18 };
     const [kr, kg, kb] = hexToNormRgb(eff.chromaKeyColor || '#00B140');
     gl.uniform1f(gl.getUniformLocation(program, 'u_useLut'), hasLut ? 1 : 0);
     gl.uniform1f(gl.getUniformLocation(program, 'u_lutBlend'), Math.max(0, Math.min(1, (eff.lutIntensity ?? 100) / 100)));
@@ -258,7 +262,7 @@ export function processClipWithWebGLFx(
     gl.uniform3f(gl.getUniformLocation(program, 'u_keyColor'), kr, kg, kb);
     gl.uniform1f(gl.getUniformLocation(program, 'u_tolerance'), (eff.chromaKeyTolerance ?? 58) / 255);
     gl.uniform1f(gl.getUniformLocation(program, 'u_useBgRemove'), eff.aiBackgroundRemove ? 1 : 0);
-    gl.uniform3f(gl.getUniformLocation(program, 'u_bgColor'), 0.12, 0.14, 0.18);
+    gl.uniform3f(gl.getUniformLocation(program, 'u_bgColor'), borderBg.r, borderBg.g, borderBg.b);
 
     gl.uniform1f(gl.getUniformLocation(program, 'u_brightness'), eff.brightness / 200);
     gl.uniform1f(gl.getUniformLocation(program, 'u_contrast'), 1 + eff.contrast / 100);
@@ -287,4 +291,319 @@ export function processClipWithWebGLFx(
 
 export function isWebGL2FxSupported(): boolean {
   return Boolean(initWebGL2Fx());
+}
+
+interface WebGLTransitionState {
+  canvas: HTMLCanvasElement;
+  gl: WebGL2RenderingContext;
+  program: WebGLProgram;
+  texA: WebGLTexture;
+  texB: WebGLTexture;
+}
+
+let transState: WebGLTransitionState | null = null;
+let transUnavailable = false;
+
+const TRANS_FRAG_SRC = `#version 300 es
+precision highp float;
+
+in vec2 v_uv;
+out vec4 outColor;
+
+uniform sampler2D u_from;
+uniform sampler2D u_to;
+uniform float u_progress;
+uniform int u_mode; // 0..15 covering all 16 TransitionType effects
+
+float hash(float n) { return fract(sin(n) * 43758.5453123); }
+
+void main() {
+  float p = clamp(u_progress, 0.0, 1.0);
+  vec4 a = texture(u_from, v_uv);
+  vec4 b = texture(u_to, v_uv);
+
+  if (u_mode == 1) {
+    // wipe_right with soft edge
+    float edge = smoothstep(p - 0.06, p + 0.06, v_uv.x);
+    outColor = mix(b, a, edge);
+    return;
+  }
+  if (u_mode == 2) {
+    // slide_left
+    vec2 uvA = vec2(v_uv.x + p, v_uv.y);
+    vec2 uvB = vec2(v_uv.x - (1.0 - p), v_uv.y);
+    outColor = v_uv.x < 1.0 - p ? texture(u_from, uvA) : texture(u_to, uvB);
+    return;
+  }
+  if (u_mode == 3) {
+    // slide_up
+    vec2 uvA = vec2(v_uv.x, v_uv.y + p);
+    vec2 uvB = vec2(v_uv.x, v_uv.y - (1.0 - p));
+    outColor = v_uv.y < 1.0 - p ? texture(u_from, uvA) : texture(u_to, uvB);
+    return;
+  }
+  if (u_mode == 4) {
+    // zoom_in
+    float sA = mix(1.0, 1.35, p);
+    float sB = mix(0.82, 1.0, p);
+    vec2 uvA = (v_uv - 0.5) / sA + 0.5;
+    vec2 uvB = (v_uv - 0.5) / sB + 0.5;
+    outColor = mix(texture(u_from, clamp(uvA, 0.0, 1.0)), texture(u_to, clamp(uvB, 0.0, 1.0)), p);
+    return;
+  }
+  if (u_mode == 5) {
+    // film_burn
+    float flare = sin(p * 3.14159265);
+    vec4 mixed = mix(a, b, smoothstep(0.2, 0.8, p));
+    vec3 burn = vec3(1.0, 0.45, 0.1) * flare * 0.85 * (1.0 - distance(v_uv, vec2(0.5, 0.5)) * 0.7);
+    outColor = vec4(clamp(mixed.rgb + burn, 0.0, 1.0), 1.0);
+    return;
+  }
+  if (u_mode == 6) {
+    // glitch
+    float band = floor(v_uv.y * 28.0);
+    float jitter = (hash(band + floor(p * 18.0)) - 0.5) * 0.08 * sin(p * 3.14159265);
+    vec2 uvJ = vec2(clamp(v_uv.x + jitter, 0.0, 1.0), v_uv.y);
+    float r = mix(texture(u_from, uvJ + vec2(0.012 * sin(p * 3.14159265), 0.0)).r, texture(u_to, uvJ).r, p);
+    float g = mix(texture(u_from, uvJ).g, texture(u_to, uvJ).g, p);
+    float bl = mix(texture(u_from, uvJ - vec2(0.012 * sin(p * 3.14159265), 0.0)).b, texture(u_to, uvJ).b, p);
+    outColor = vec4(r, g, bl, 1.0);
+    return;
+  }
+  if (u_mode == 7) {
+    // split_reveal
+    float dist = abs(v_uv.x - 0.5) * 2.0;
+    float mask = smoothstep(p - 0.05, p + 0.05, dist);
+    outColor = mix(b, a, mask);
+    return;
+  }
+  if (u_mode == 8) {
+    // whip_pan with directional motion blur
+    float blurAmt = sin(p * 3.14159265) * 0.06;
+    float xOff = (p < 0.5 ? p * 2.0 : (p - 1.0) * 2.0) * 0.9;
+    vec4 acc = vec4(0.0);
+    for (int i = -2; i <= 2; i++) {
+      float dx = float(i) * blurAmt * 0.35;
+      vec2 u = vec2(fract(v_uv.x + xOff + dx), v_uv.y);
+      acc += (p < 0.5 ? texture(u_from, u) : texture(u_to, u)) * 0.2;
+    }
+    outColor = acc;
+    return;
+  }
+  if (u_mode == 9) {
+    // flash_white
+    vec4 base = p < 0.5 ? a : b;
+    float flash = pow(sin(p * 3.14159265), 2.2);
+    outColor = vec4(mix(base.rgb, vec3(1.0), flash * 0.95), 1.0);
+    return;
+  }
+  if (u_mode == 10) {
+    // spin_zoom
+    float angle = sin(p * 3.14159265) * 1.15;
+    float cs = cos(angle);
+    float sn = sin(angle);
+    float sc = mix(1.0, 1.65, sin(p * 3.14159265));
+    vec2 centered = (v_uv - 0.5) / sc;
+    vec2 rot = vec2(centered.x * cs - centered.y * sn, centered.x * sn + centered.y * cs) + 0.5;
+    vec2 uvC = clamp(rot, 0.0, 1.0);
+    outColor = mix(texture(u_from, uvC), texture(u_to, uvC), smoothstep(0.3, 0.7, p));
+    return;
+  }
+  if (u_mode == 11) {
+    // rgb_split
+    float amt = sin(p * 3.14159265) * 0.032;
+    vec4 base = mix(a, b, smoothstep(0.25, 0.75, p));
+    vec4 shiftR = mix(texture(u_from, clamp(v_uv + vec2(amt, 0.0), 0.0, 1.0)), texture(u_to, clamp(v_uv + vec2(amt, 0.0), 0.0, 1.0)), p);
+    vec4 shiftB = mix(texture(u_from, clamp(v_uv - vec2(amt, 0.0), 0.0, 1.0)), texture(u_to, clamp(v_uv - vec2(amt, 0.0), 0.0, 1.0)), p);
+    outColor = vec4(shiftR.r, base.g, shiftB.b, 1.0);
+    return;
+  }
+  if (u_mode == 12) {
+    // luma_fade
+    float luma = dot(a.rgb, vec3(0.299, 0.587, 0.114));
+    float mask = smoothstep(p - 0.18, p + 0.18, luma);
+    outColor = mix(b, a, mask);
+    return;
+  }
+  if (u_mode == 13) {
+    // curtain_open (vertical top/bottom reveal)
+    float distY = abs(v_uv.y - 0.5) * 2.0;
+    float mask = smoothstep(p - 0.05, p + 0.05, distY);
+    outColor = mix(b, a, mask);
+    return;
+  }
+  if (u_mode == 14) {
+    // ripple_wave
+    vec2 center = v_uv - 0.5;
+    float dist = length(center);
+    float wave = sin(dist * 28.0 - p * 14.0) * 0.025 * sin(p * 3.14159265);
+    vec2 uvW = clamp(v_uv + normalize(center + 0.0001) * wave, 0.0, 1.0);
+    outColor = mix(texture(u_from, uvW), texture(u_to, uvW), smoothstep(0.2, 0.8, p));
+    return;
+  }
+  if (u_mode == 15) {
+    // pixel_dissolve
+    float pixelSize = max(1.0, sin(p * 3.14159265) * 34.0);
+    vec2 grid = vec2(640.0, 360.0) / pixelSize;
+    vec2 uvP = (floor(v_uv * grid) + 0.5) / grid;
+    float cellNoise = hash(dot(floor(v_uv * grid), vec2(12.9898, 78.233)));
+    outColor = p > cellNoise ? texture(u_to, uvP) : texture(u_from, uvP);
+    return;
+  }
+  outColor = mix(a, b, p);
+}`;
+
+function initWebGL2Transition(): WebGLTransitionState | null {
+  if (transUnavailable || typeof document === 'undefined') return null;
+  if (transState) return transState;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = 640;
+  canvas.height = 360;
+  const gl = canvas.getContext('webgl2', {
+    alpha: true,
+    premultipliedAlpha: false,
+    preserveDrawingBuffer: true,
+  });
+  if (!gl) {
+    transUnavailable = true;
+    return null;
+  }
+
+  const vs = compileShader(gl, gl.VERTEX_SHADER, VERT_SRC);
+  const fs = compileShader(gl, gl.FRAGMENT_SHADER, TRANS_FRAG_SRC);
+  if (!vs || !fs) {
+    transUnavailable = true;
+    return null;
+  }
+  const program = gl.createProgram();
+  if (!program) {
+    transUnavailable = true;
+    return null;
+  }
+  gl.attachShader(program, vs);
+  gl.attachShader(program, fs);
+  gl.linkProgram(program);
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+    transUnavailable = true;
+    return null;
+  }
+
+  const buf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+  const loc = gl.getAttribLocation(program, 'a_pos');
+  gl.enableVertexAttribArray(loc);
+  gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+
+  const mkTex = () => {
+    const tex = gl.createTexture()!;
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    return tex;
+  };
+
+  transState = { canvas, gl, program, texA: mkTex(), texB: mkTex() };
+  return transState;
+}
+
+function transitionModeCode(type: TransitionType): number {
+  switch (type) {
+    case 'wipe_right':
+      return 1;
+    case 'slide_left':
+      return 2;
+    case 'slide_up':
+      return 3;
+    case 'zoom_in':
+      return 4;
+    case 'film_burn':
+      return 5;
+    case 'glitch':
+      return 6;
+    case 'split_reveal':
+      return 7;
+    case 'whip_pan':
+      return 8;
+    case 'flash_white':
+      return 9;
+    case 'spin_zoom':
+      return 10;
+    case 'rgb_split':
+      return 11;
+    case 'luma_fade':
+      return 12;
+    case 'curtain_open':
+      return 13;
+    case 'ripple_wave':
+      return 14;
+    case 'pixel_dissolve':
+      return 15;
+    case 'crossfade':
+    default:
+      return 0;
+  }
+}
+
+let cpuTransCanvas: HTMLCanvasElement | null = null;
+
+/**
+ * GPU-accelerated WebGL2 transition blend between two frames with automatic Canvas2D fallback.
+ */
+export function renderGpuTransitionFrame(
+  fromSrc: CanvasImageSource,
+  toSrc: CanvasImageSource,
+  targetW: number,
+  targetH: number,
+  progress: number,
+  type: TransitionType
+): HTMLCanvasElement | null {
+  const w = Math.max(2, Math.min(1280, Math.round(targetW)));
+  const h = Math.max(2, Math.min(1280, Math.round(targetH)));
+  const p = Math.max(0, Math.min(1, progress));
+
+  const state = initWebGL2Transition();
+  if (state) {
+    const { canvas, gl, program, texA, texB } = state;
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+    }
+    gl.viewport(0, 0, w, h);
+    gl.useProgram(program);
+
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, texA);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, fromSrc as TexImageSource);
+    gl.uniform1i(gl.getUniformLocation(program, 'u_from'), 0);
+
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, texB);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, toSrc as TexImageSource);
+    gl.uniform1i(gl.getUniformLocation(program, 'u_to'), 1);
+
+    gl.uniform1f(gl.getUniformLocation(program, 'u_progress'), p);
+    gl.uniform1i(gl.getUniformLocation(program, 'u_mode'), transitionModeCode(type));
+
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    return canvas;
+  }
+
+  // Canvas 2D fallback
+  if (typeof document === 'undefined') return null;
+  if (!cpuTransCanvas) cpuTransCanvas = document.createElement('canvas');
+  cpuTransCanvas.width = w;
+  cpuTransCanvas.height = h;
+  const ctx = cpuTransCanvas.getContext('2d');
+  if (!ctx) return null;
+  ctx.clearRect(0, 0, w, h);
+  ctx.globalAlpha = 1;
+  ctx.drawImage(fromSrc, 0, 0, w, h);
+  ctx.globalAlpha = p;
+  ctx.drawImage(toSrc, 0, 0, w, h);
+  ctx.globalAlpha = 1;
+  return cpuTransCanvas;
 }

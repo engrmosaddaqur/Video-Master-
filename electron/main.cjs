@@ -1,24 +1,63 @@
 const { app, BrowserWindow, dialog, ipcMain, shell } = require('electron');
 const path = require('path');
 const fs = require('fs/promises');
+const fsSync = require('fs');
+const http = require('http');
 const { spawn } = require('child_process');
 
 let mainWindow = null;
 let serverProc = null;
 
 function startLocalServer() {
-  const serverEntry = path.join(__dirname, '..', 'server.ts');
+  const rootDir = path.join(__dirname, '..');
+  const compiledEntry = path.join(rootDir, 'dist-server', 'server.js');
+  const tsEntry = path.join(rootDir, 'server.ts');
   const isPackaged = app.isPackaged;
+  const useCompiled = isPackaged || fsSync.existsSync(compiledEntry);
 
-  serverProc = spawn(isPackaged ? 'node' : 'npx', isPackaged ? [serverEntry] : ['tsx', serverEntry], {
-    cwd: path.join(__dirname, '..'),
-    env: {
-      ...process.env,
-      PORT: '3000',
-      NODE_ENV: 'production',
-    },
+  const cmd = useCompiled ? process.execPath : 'npx';
+  const args = useCompiled ? [compiledEntry] : ['tsx', tsEntry];
+  const env = {
+    ...process.env,
+    PORT: '3000',
+    NODE_ENV: 'production',
+    ...(useCompiled ? { ELECTRON_RUN_AS_NODE: '1' } : {}),
+  };
+
+  serverProc = spawn(cmd, args, {
+    cwd: rootDir,
+    env,
     stdio: 'ignore',
-    shell: process.platform === 'win32',
+    shell: !useCompiled && process.platform === 'win32',
+  });
+}
+
+function waitForServerReady(url, timeoutMs = 12000) {
+  const started = Date.now();
+  return new Promise((resolve) => {
+    const ping = () => {
+      const req = http.get(url, (res) => {
+        res.resume();
+        if (res.statusCode && res.statusCode >= 200 && res.statusCode < 500) {
+          resolve(true);
+        } else if (Date.now() - started < timeoutMs) {
+          setTimeout(ping, 250);
+        } else {
+          resolve(false);
+        }
+      });
+      req.on('error', () => {
+        if (Date.now() - started < timeoutMs) {
+          setTimeout(ping, 250);
+        } else {
+          resolve(false);
+        }
+      });
+      req.setTimeout(1000, () => {
+        req.destroy();
+      });
+    };
+    ping();
   });
 }
 
@@ -77,10 +116,15 @@ function createWindow() {
   });
 }
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
   registerIpcHandlers();
   startLocalServer();
-  setTimeout(createWindow, 900);
+  const ready = await waitForServerReady('http://127.0.0.1:3000/api/health', 12000);
+  createWindow();
+  if (!ready && mainWindow) {
+    const distIndex = path.join(__dirname, '..', 'dist', 'index.html');
+    mainWindow.loadFile(distIndex).catch(() => {});
+  }
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();

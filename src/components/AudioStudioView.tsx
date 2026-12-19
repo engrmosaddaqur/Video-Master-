@@ -20,11 +20,13 @@ import {
 } from '../data/audioLibrary';
 import { BuiltInAudioTrack, MediaItem } from '../types/studio';
 import { analyzeAudioBeats } from '../engine/beatSync';
+import { StudioLang, TRANSLATIONS } from '../i18n/translations';
 
 interface AudioStudioViewProps {
   mediaLibrary: MediaItem[];
   activeMusicId: string;
   aiAvailable: boolean;
+  lang?: StudioLang;
   onSelectProjectMusic: (trackId: string) => void;
   onAddAudioClipAtPlayhead: (
     audioIdOrMediaId: string,
@@ -44,12 +46,14 @@ export const AudioStudioView: React.FC<AudioStudioViewProps> = ({
   mediaLibrary,
   activeMusicId,
   aiAvailable,
+  lang = 'en',
   onSelectProjectMusic,
   onAddAudioClipAtPlayhead,
   onImportFiles,
   onBeatSyncProject,
   onInsertTranscribedSubtitles,
 }) => {
+  const t = TRANSLATIONS[lang];
   const [playingId, setPlayingId] = useState<string | null>(null);
   const [isRecording, setIsRecording] = useState(false);
   const [recordSec, setRecordSec] = useState(0);
@@ -343,10 +347,10 @@ export const AudioStudioView: React.FC<AudioStudioViewProps> = ({
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h1 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
-            Audio Studio, AI Voice-Over & Beat-Sync
+            {t.audioTitle}
           </h1>
           <p className="text-sm text-slate-400 mt-0.5">
-            Audition scores, snap clips to music beats, generate AI narration, transcribe auto-subtitles, or record mic voice-overs
+            {t.audioSubtitle}
           </p>
         </div>
 
@@ -371,7 +375,7 @@ export const AudioStudioView: React.FC<AudioStudioViewProps> = ({
             className="min-h-[42px] px-4 py-2 bg-[#1B202C] hover:bg-[#242B3B] text-white text-xs font-semibold rounded-lg border border-[#2A3142] flex items-center gap-2 whitespace-nowrap shrink-0"
           >
             <Upload className="w-4 h-4 text-emerald-400" />
-            <span>Import Music / Audio</span>
+            <span>{t.importAudioBtn}</span>
           </button>
           <input
             ref={audioInputRef}

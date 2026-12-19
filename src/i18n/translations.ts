@@ -93,6 +93,60 @@ export interface StudioStrings {
   settingsTitle: string;
   brandKitsHeading: string;
   saveKitBtn: string;
+
+  // Template Browser
+  templatesTitle: string;
+  templatesSubtitleSuffix: string;
+  searchTemplatesPlaceholder: string;
+  importPackBtn: string;
+  exportPackBtn: string;
+
+  // Audio Studio
+  audioTitle: string;
+  audioSubtitle: string;
+  importAudioBtn: string;
+
+  // Pro Editor Toolbar
+  editorSplit: string;
+  editorRazor: string;
+  editorDuplicate: string;
+  editorDelete: string;
+  editorRippleDelete: string;
+  editorExtractAudio: string;
+  editorBeatSync: string;
+  editorAutoFocus: string;
+  editorFreeze: string;
+  editorAddMarker: string;
+  editorExportBtn: string;
+  editorMissingMedia: string;
+  editorRelinkFiles: string;
+  deleteTemplateBtn: string;
+
+  // Auto Studio Steps 2-4
+  importFilesBtn: string;
+  dragDropHint: string;
+  sequenceOrderLabel: string;
+  clearSelectionBtn: string;
+  titleTypographyHeading: string;
+  bgMusicLabel: string;
+  aspectRatioLabel: string;
+  totalDurationLabel: string;
+
+  // NLE Menu Bar, Workspaces & Status Bar
+  menuFile: string;
+  menuEdit: string;
+  menuSequence: string;
+  menuClip: string;
+  menuMarkers: string;
+  menuView: string;
+  menuWindow: string;
+  menuHelp: string;
+  wsEditing: string;
+  wsColor: string;
+  wsAudio: string;
+  wsTitles: string;
+  statusTool: string;
+  statusSnap: string;
 }
 
 export const TRANSLATIONS: Record<StudioLang, StudioStrings> = {
@@ -185,6 +239,56 @@ export const TRANSLATIONS: Record<StudioLang, StudioStrings> = {
     settingsTitle: 'Studio Settings & Cross-Platform Packaging',
     brandKitsHeading: 'Creator Brand Kits',
     saveKitBtn: '+ Save Kit',
+
+    templatesTitle: 'Professional Template Library',
+    templatesSubtitleSuffix: 'production-ready compositions across 6 categories',
+    searchTemplatesPlaceholder: 'Search templates...',
+    importPackBtn: 'Import Pack',
+    exportPackBtn: 'Export Pack',
+
+    audioTitle: 'Audio Studio, AI Voice-Over & Beat-Sync',
+    audioSubtitle:
+      'Audition scores, snap clips to music beats, generate AI narration, transcribe auto-subtitles, or record mic voice-overs',
+    importAudioBtn: 'Import Music / Audio',
+
+    editorSplit: 'Split',
+    editorRazor: 'Razor',
+    editorDuplicate: 'Duplicate',
+    editorDelete: 'Delete',
+    editorRippleDelete: 'Ripple',
+    editorExtractAudio: 'Extract Audio',
+    editorBeatSync: 'Beat-Sync',
+    editorAutoFocus: 'Auto Focus',
+    editorFreeze: 'Freeze',
+    editorAddMarker: 'Marker',
+    editorExportBtn: 'Export Video',
+    editorMissingMedia: 'Missing local media for',
+    editorRelinkFiles: 'Relink Files',
+    deleteTemplateBtn: 'Delete Custom Template',
+
+    importFilesBtn: 'Import Files',
+    dragDropHint: 'Drag & drop JPG, PNG, WEBP, MP4, MOV, or WEBM files here, or click to browse',
+    sequenceOrderLabel: 'Sequence Order',
+    clearSelectionBtn: 'Clear Selection',
+    titleTypographyHeading: 'Title, Subtitle & Typography',
+    bgMusicLabel: 'Background Music',
+    aspectRatioLabel: 'Aspect Ratio',
+    totalDurationLabel: 'Total Video Duration',
+
+    menuFile: 'File',
+    menuEdit: 'Edit',
+    menuSequence: 'Sequence',
+    menuClip: 'Clip',
+    menuMarkers: 'Markers',
+    menuView: 'View',
+    menuWindow: 'Window',
+    menuHelp: 'Help',
+    wsEditing: 'Editing',
+    wsColor: 'Color',
+    wsAudio: 'Audio',
+    wsTitles: 'Titles',
+    statusTool: 'Tool',
+    statusSnap: 'Snap',
   },
   bn: {
     navHome: 'হোম',
@@ -275,5 +379,55 @@ export const TRANSLATIONS: Record<StudioLang, StudioStrings> = {
     settingsTitle: 'স্টুডিও সেটিংস ও ক্রস-প্ল্যাটফর্ম প্যাকেজিং',
     brandKitsHeading: 'ক্রিয়েটর ব্র্যান্ড কিট',
     saveKitBtn: '+ কিট সেভ করুন',
+
+    templatesTitle: 'প্রফেশনাল টেমপ্লেট লাইব্রেরি',
+    templatesSubtitleSuffix: 'টি প্রস্তুত ভিডিও টেমপ্লেট (৬টি ক্যাটাগরি)',
+    searchTemplatesPlaceholder: 'টেমপ্লেট খুঁজুন...',
+    importPackBtn: 'প্যাক ইম্পোর্ট',
+    exportPackBtn: 'প্যাক এক্সপোর্ট',
+
+    audioTitle: 'অডিও স্টুডিও, এআই ভয়েস-ওভার ও বিট-সিঙ্ক',
+    audioSubtitle:
+      'মিউজিক শুনুন, বিটের সাথে ক্লিপ সিঙ্ক করুন, এআই ভয়েস তৈরি করুন, অটো-সাবটাইটেল বানান অথবা মাইক্রোফোনে রেকর্ড করুন',
+    importAudioBtn: 'মিউজিক / অডিও যোগ করুন',
+
+    editorSplit: 'স্প্লিট',
+    editorRazor: 'রেজর',
+    editorDuplicate: 'ডুপ্লিকেট',
+    editorDelete: 'ডিলিট',
+    editorRippleDelete: 'রিপল ডিলিট',
+    editorExtractAudio: 'অডিও আলাদা করুন',
+    editorBeatSync: 'বিট-সিঙ্ক',
+    editorAutoFocus: 'অটো ফোকাস',
+    editorFreeze: 'ফ্রিজ',
+    editorAddMarker: 'মার্কার',
+    editorExportBtn: 'ভিডিও এক্সপোর্ট',
+    editorMissingMedia: 'লোকাল মিডিয়া পাওয়া যায়নি',
+    editorRelinkFiles: 'ফাইল রিলিঙ্ক করুন',
+    deleteTemplateBtn: 'কাস্টম টেমপ্লেট মুছুন',
+
+    importFilesBtn: 'ফাইল যোগ করুন',
+    dragDropHint: 'JPG, PNG, WEBP, MP4, MOV বা WEBM ফাইল এখানে ড্রপ করুন অথবা ক্লিক করে ব্রাউজ করুন',
+    sequenceOrderLabel: 'সিকোয়েন্স ক্রম',
+    clearSelectionBtn: 'সব মুছুন',
+    titleTypographyHeading: 'টাইটেল, সাবটাইটেল ও টাইপোগ্রাফি',
+    bgMusicLabel: 'ব্যাকগ্রাউন্ড মিউজিক',
+    aspectRatioLabel: 'অ্যাসপেক্ট রেশিও',
+    totalDurationLabel: 'মোট ভিডিওর দৈর্ঘ্য',
+
+    menuFile: 'ফাইল',
+    menuEdit: 'এডিট',
+    menuSequence: 'সিকোয়েন্স',
+    menuClip: 'ক্লিপ',
+    menuMarkers: 'মার্কার্স',
+    menuView: 'ভিউ',
+    menuWindow: 'উইন্ডো',
+    menuHelp: 'সাহায্য',
+    wsEditing: 'এডিটিং',
+    wsColor: 'কালার',
+    wsAudio: 'অডিও',
+    wsTitles: 'টাইটেল',
+    statusTool: 'টুল',
+    statusSnap: 'স্ন্যাপ',
   },
 };

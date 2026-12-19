@@ -7,24 +7,37 @@ import {
   Play,
   Search,
   Sparkles,
+  Trash2,
   Upload,
 } from 'lucide-react';
 import { SocialPlatform, TemplateCategory, VideoTemplate } from '../types/studio';
-import { TEMPLATE_CATEGORY_META, TEMPLATE_LIBRARY } from '../data/templates';
+import {
+  MOTION_CATALOG,
+  OVERLAY_FX_CATALOG,
+  TEMPLATE_CATEGORY_META,
+  TEMPLATE_LIBRARY,
+  TRANSITION_CATALOG,
+} from '../data/templates';
+import { StudioLang, TRANSLATIONS } from '../i18n/translations';
 
 interface TemplateBrowserProps {
   selectedTemplateId: string;
   customTemplates: VideoTemplate[];
+  lang?: StudioLang;
   onSelectTemplate: (template: VideoTemplate) => void;
   onImportTemplatePack: (templates: VideoTemplate[]) => void;
+  onDeleteCustomTemplate?: (templateId: string) => void;
 }
 
 export const TemplateBrowser: React.FC<TemplateBrowserProps> = ({
   selectedTemplateId,
   customTemplates,
+  lang = 'en',
   onSelectTemplate,
   onImportTemplatePack,
+  onDeleteCustomTemplate,
 }) => {
+  const t = TRANSLATIONS[lang];
   const [category, setCategory] = useState<TemplateCategory | 'all'>('all');
   const [socialPlatform, setSocialPlatform] = useState<SocialPlatform | 'All'>('All');
   const [query, setQuery] = useState('');
@@ -95,10 +108,10 @@ export const TemplateBrowser: React.FC<TemplateBrowserProps> = ({
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
           <h1 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
-            Professional Template Library
+            {t.templatesTitle}
           </h1>
           <p className="text-sm text-slate-400 mt-0.5">
-            {allTemplates.length} production-ready compositions across 6 categories
+            {allTemplates.length} {t.templatesSubtitleSuffix}
           </p>
         </div>
 
@@ -109,7 +122,7 @@ export const TemplateBrowser: React.FC<TemplateBrowserProps> = ({
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search templates..."
+              placeholder={t.searchTemplatesPlaceholder}
               className="w-full bg-[#13161D] border border-[#252B3B] rounded-lg pl-9 pr-3 py-2 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-emerald-500"
             />
           </div>
@@ -120,7 +133,7 @@ export const TemplateBrowser: React.FC<TemplateBrowserProps> = ({
             className="px-3 py-2 bg-[#13161D] hover:bg-[#1D222E] text-slate-200 text-xs font-medium rounded-lg border border-[#252B3B] flex items-center gap-1.5 whitespace-nowrap shrink-0"
           >
             <Upload className="w-3.5 h-3.5 text-emerald-400" />
-            <span>Import Pack</span>
+            <span>{t.importPackBtn}</span>
           </button>
           <button
             type="button"
@@ -128,7 +141,7 @@ export const TemplateBrowser: React.FC<TemplateBrowserProps> = ({
             className="px-3 py-2 bg-[#13161D] hover:bg-[#1D222E] text-slate-200 text-xs font-medium rounded-lg border border-[#252B3B] flex items-center gap-1.5 whitespace-nowrap shrink-0"
           >
             <Download className="w-3.5 h-3.5" />
-            <span>Export Pack</span>
+            <span>{t.exportPackBtn}</span>
           </button>
           <input
             ref={packInputRef}
@@ -225,6 +238,10 @@ export const TemplateBrowser: React.FC<TemplateBrowserProps> = ({
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
           {filtered.map((tpl) => {
             const isSelected = tpl.id === selectedTemplateId;
+            const isCustom = customTemplates.some((ct) => ct.id === tpl.id);
+            const transLabel = TRANSITION_CATALOG.find((x) => x.id === tpl.transition)?.label || tpl.transition;
+            const fxLabel = OVERLAY_FX_CATALOG.find((x) => x.id === tpl.overlayEffect)?.label || tpl.overlayEffect;
+            const motionLabel = MOTION_CATALOG.find((x) => x.id === tpl.motionPreset)?.label || tpl.motionPreset;
             return (
               <div
                 key={tpl.id}
@@ -243,6 +260,20 @@ export const TemplateBrowser: React.FC<TemplateBrowserProps> = ({
                     className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                   />
                   <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/25 to-transparent" />
+
+                  {isCustom && onDeleteCustomTemplate && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onDeleteCustomTemplate(tpl.id);
+                      }}
+                      title={t.deleteTemplateBtn ?? 'Delete Custom Template'}
+                      className="absolute top-2 right-2 p-1.5 rounded-lg bg-black/70 hover:bg-rose-600 text-rose-300 hover:text-white transition-colors"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
 
                   <div className="absolute bottom-2.5 left-3 right-3 flex items-end justify-between gap-2">
                     <div className="min-w-0">
@@ -264,6 +295,15 @@ export const TemplateBrowser: React.FC<TemplateBrowserProps> = ({
                   <p className="text-xs text-slate-400 line-clamp-2 leading-relaxed">
                     {tpl.description}
                   </p>
+
+                  {/* Distinct CapCut-style Effect / Transition / Motion metadata line */}
+                  <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-medium text-slate-300">
+                    <span className="text-emerald-400">{transLabel}</span>
+                    <span aria-hidden="true" className="text-slate-600">·</span>
+                    <span className="text-amber-300">{fxLabel}</span>
+                    <span aria-hidden="true" className="text-slate-600">·</span>
+                    <span className="text-sky-300">{motionLabel}</span>
+                  </div>
 
                   <div className="flex items-center justify-between gap-2 pt-1 border-t border-[#1D222E]">
                     <div className="flex items-center gap-2 text-[11px] text-slate-400 font-mono-tabular">

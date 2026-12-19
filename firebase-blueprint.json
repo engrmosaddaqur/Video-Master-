@@ -168,6 +168,58 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "CustomTemplatePack": {
+      "title": "CustomTemplatePack",
+      "description": "User-imported custom .vmpack.json video template definition synced strictly under the owner.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "category": {
+          "type": "string",
+          "enum": ["slideshow", "cinematic", "social", "business", "montage", "fx"]
+        },
+        "defaultAspectRatio": {
+          "type": "string",
+          "enum": ["16:9", "9:16", "1:1", "4:5", "4:3", "custom"]
+        },
+        "templateData": {
+          "type": "object",
+          "description": "Structured VideoTemplate configuration map."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "name",
+        "category",
+        "defaultAspectRatio",
+        "templateData",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -182,6 +234,10 @@
     "/users/{userId}/brandKits/{kitId}": {
       "schema": { "$ref": "BrandKit" },
       "description": "Creator brand kits scoped strictly under the authenticated owner."
+    },
+    "/users/{userId}/customTemplates/{templateId}": {
+      "schema": { "$ref": "CustomTemplatePack" },
+      "description": "User-imported custom template packs scoped strictly under the authenticated owner."
     },
     "/projects/{projectId}": {
       "schema": { "$ref": "CloudProject" },

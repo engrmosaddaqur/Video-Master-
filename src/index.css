@@ -11,8 +11,8 @@
 
   html, body {
     font-family: var(--font-sans);
-    background-color: #0b0d11;
-    color: #f1f3f7;
+    background-color: #060b16;
+    color: #f1f5f9;
   }
 
   h1, h2, h3, .font-display {
@@ -25,20 +25,28 @@
   }
 }
 
-/* Custom sleek studio scrollbars */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* Rich midnight-navy desktop NLE scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
 ::-webkit-scrollbar-track {
-  background: #0e1117;
+  background: #070d1a;
 }
 ::-webkit-scrollbar-thumb {
-  background: #272d3b;
+  background: #203156;
   border-radius: 3px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #384155;
+  background: #2f4a82;
 }
 
 @media (prefers-reduced-motion: reduce) {

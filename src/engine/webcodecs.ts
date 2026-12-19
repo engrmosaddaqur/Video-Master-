@@ -1,7 +1,7 @@
 import { ArrayBufferTarget, Muxer } from 'mp4-muxer';
 import { ExportProfile, MediaItem, ProjectData } from '../types/studio';
 import { getBuiltInAudioBuffer } from '../data/audioLibrary';
-import { getAspectDimensions, renderProjectFrame } from './compositor';
+import { getAspectDimensions, renderProjectFrame, syncVideoFramesForExport } from './compositor';
 import { computeDuckingIntervals } from './lut';
 import { connectAudioWithEQ } from './timelineMath';
 import { ExportProgress } from './exporter';
@@ -199,6 +199,7 @@ export async function exportProjectWebCodecs(
     }
 
     const t = i / profile.fps;
+    await syncVideoFramesForExport(project, mediaMap, t);
     renderProjectFrame(ctx, dims.width, dims.height, project, mediaMap, t, false);
     const frame = new VideoFrame(canvas, {
       timestamp: i * frameDurationUs,

@@ -118,6 +118,30 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidCustomTemplate(data, userId, templateId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'name', 'category', 'defaultAspectRatio',
+          'templateData', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'name', 'category', 'defaultAspectRatio',
+          'templateData', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == templateId
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 100
+        && data.category in ['slideshow', 'cinematic', 'social', 'business', 'montage', 'fx']
+        && data.defaultAspectRatio in ['16:9', '9:16', '1:1', '4:5', '4:3', 'custom']
+        && data.templateData is map
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     match /users/{userId} {
       allow get: if isValidId(userId) && isOwner(userId);
       allow list: if false;
@@ -176,6 +200,29 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time;
         allow delete: if isValidId(userId) && isValidId(kitId) && isOwner(userId);
+      }
+
+      match /customTemplates/{templateId} {
+        allow get: if isValidId(userId) && isValidId(templateId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId);
+        allow create: if isValidId(userId)
+          && isValidId(templateId)
+          && isOwner(userId)
+          && isValidCustomTemplate(incoming(), userId, templateId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId)
+          && isValidId(templateId)
+          && isOwner(userId)
+          && isValidCustomTemplate(incoming(), userId, templateId)
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'category', 'defaultAspectRatio', 'templateData', 'updatedAt'
+          ])
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time;
+        allow delete: if isValidId(userId) && isValidId(templateId) && isOwner(userId);
       }
     }
 

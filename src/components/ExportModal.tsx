@@ -30,6 +30,7 @@ import {
 import { exportProjectWebCodecs, isWebCodecsSupported } from '../engine/webcodecs';
 import { getAspectDimensions } from '../engine/compositor';
 import { extractSubtitleClips, generateSRT, generateVTT } from '../engine/subtitles';
+import { computeExportETA } from '../engine/timelineMath';
 import { isElectronDesktop, saveOrExportBlob, shareBlobNative } from '../services/nativeBridge';
 import { StudioLang, TRANSLATIONS } from '../i18n/translations';
 
@@ -83,6 +84,8 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   } | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
+  const exportStartRef = useRef<number>(0);
+  const [etaLabel, setEtaLabel] = useState<string>('');
 
   if (!isOpen) return null;
 
@@ -124,11 +127,19 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     const useWebCodecs =
       webCodecsMode &&
       webCodecsCapable &&
-      targetProfile.format.startsWith('mp4') &&
-      !targetProject.clips.some((c) => c.type === 'video' && c.mediaId);
+      targetProfile.format.startsWith('mp4');
 
     if (useWebCodecs) {
-      return exportProjectWebCodecs(targetProject, mediaMap, targetProfile, onProg, signal);
+      try {
+        return await exportProjectWebCodecs(targetProject, mediaMap, targetProfile, onProg, signal);
+      } catch (wcErr: unknown) {
+        if ((wcErr as Error)?.name === 'AbortError' || signal.aborted) throw wcErr;
+        onProg({
+          percent: 5,
+          phase: 'rendering',
+          message: 'WebCodecs unavailable — falling back to native renderer...',
+        });
+      }
     }
 
     const canTurbo =
@@ -146,7 +157,9 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     setErrorMsg(null);
     setSavedPathNote(null);
     setRenderedVideo(null);
+    setEtaLabel('');
     setExporting(true);
+    exportStartRef.current = performance.now();
     const controller = new AbortController();
     abortRef.current = controller;
 
@@ -154,7 +167,10 @@ export const ExportModal: React.FC<ExportModalProps> = ({
       const result = await runSinglePipeline(
         project,
         profile,
-        (p) => setProgress(p),
+        (p) => {
+          setProgress(p);
+          setEtaLabel(computeExportETA(p.percent, performance.now() - exportStartRef.current));
+        },
         controller.signal
       );
 
@@ -641,10 +657,10 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               {/* Rendering Progress */}
               {exporting && progress && (
                 <div className="bg-[#0B0D11] border border-[#222734] rounded-xl p-3.5 flex flex-col gap-2">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="text-slate-200 font-medium">{progress.message}</span>
-                    <span className="font-mono-tabular text-emerald-400 font-semibold">
-                      {progress.percent}%
+                  <div className="flex items-center justify-between text-xs gap-2">
+                    <span className="text-slate-200 font-medium truncate">{progress.message}</span>
+                    <span className="font-mono-tabular text-emerald-400 font-semibold whitespace-nowrap shrink-0">
+                      {progress.percent}%{etaLabel ? ` · ETA ${etaLabel}` : ''}
                     </span>
                   </div>
                   <div className="w-full h-2 bg-[#1A1E28] rounded-full overflow-hidden">

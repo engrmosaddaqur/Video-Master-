@@ -1,13 +1,21 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
+  AlertTriangle,
+  AudioLines,
+  Camera,
   Copy,
   Eye,
   EyeOff,
   Film,
+  Flag,
+  Focus,
+  HelpCircle,
   Layers,
+  Link2,
   Lock,
   Magnet,
+  Maximize2,
   Music,
   Palette,
   PanelLeft,
@@ -24,6 +32,7 @@ import {
   Upload,
   Volume2,
   VolumeX,
+  X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
@@ -34,12 +43,15 @@ import {
 import {
   AspectRatio,
   AudioEQPreset as EQPresetType,
+  BlendMode,
   ColorPresetName,
   KeyframeEasing,
+  MaskShape,
   MediaItem,
   MotionPreset,
   OverlayKind,
   ProjectData,
+  ProjectMarker,
   SpeedCurveMode,
   TextAnimation,
   TimelineClip,
@@ -47,13 +59,42 @@ import {
   TransitionType,
   VideoTemplate,
 } from '../types/studio';
-import { TEMPLATE_LIBRARY } from '../data/templates';
+import {
+  MOTION_CATALOG,
+  OVERLAY_FX_CATALOG,
+  TEMPLATE_LIBRARY,
+  TRANSITION_CATALOG,
+} from '../data/templates';
 import { BUILTIN_MUSIC_TRACKS, BUILTIN_SFX_TRACKS } from '../data/audioLibrary';
-import { createDefaultEffects, splitClipAtTime } from '../engine/compositor';
+import {
+  captureCanvasThumbnail,
+  createDefaultEffects,
+  decodeAudioPeaksFromUrl,
+  getAspectDimensions,
+  getCachedImage,
+  getCachedVideo,
+  splitClipAtTime,
+} from '../engine/compositor';
 import { parseCubeLUT } from '../engine/lut';
-import { getEQPresetGains } from '../engine/timelineMath';
+import {
+  expandLinkedClipIds,
+  formatYouTubeChapters,
+  getEQPresetGains,
+  moveClipsWithLinkedGroup,
+  rippleDeleteClips,
+} from '../engine/timelineMath';
+import {
+  applyAutoFocusToEffects,
+  detectSubjectFocusFromSource,
+} from '../engine/smartVision';
 import { isWebGL2FxSupported } from '../engine/webglFx';
+import { StudioLang, TRANSLATIONS } from '../i18n/translations';
 import { formatTimecode, VideoPreviewCanvas } from './VideoPreviewCanvas';
+import { EditorWorkspace } from './editor/EditorMenuBar';
+import { EditorStandardToolbar } from './editor/EditorStandardToolbar';
+import { EditorAudioMixerPalette, MixerPaletteTab } from './editor/EditorAudioMixerPalette';
+import { EditorStatusBar } from './editor/EditorStatusBar';
+import { EditorLiveCommands, EditorLiveState } from './studio/StudioMenuBar';
 
 const STICKER_PRESETS = [
   { emoji: '🔥', label: 'Trending Fire' },
@@ -82,6 +123,16 @@ interface ProTimelineEditorProps {
   onImportFiles: (files: FileList | File[]) => Promise<MediaItem[]>;
   onApplyTemplate: (tpl: VideoTemplate) => void;
   onBeatSyncTimeline?: () => Promise<{ bpm: number; cuts: number }>;
+  onUpdateMediaWaveform?: (mediaId: string, peaks: number[]) => void;
+  onRelinkMissingMedia?: (files: FileList) => Promise<void>;
+  beatMarkersSec?: number[];
+  ffmpegAvailable?: boolean;
+  lang?: StudioLang;
+  onNewProject?: () => void;
+  onSaveProjectJSON?: () => void;
+  onRegisterCommands?: (cmds: EditorLiveCommands | null) => void;
+  onLiveStateChange?: (state: EditorLiveState) => void;
+  onOpenShortcutsModal?: () => void;
   onOpenExport: () => void;
 }
 
@@ -104,10 +155,22 @@ export const ProTimelineEditor: React.FC<ProTimelineEditorProps> = ({
   onImportFiles,
   onApplyTemplate,
   onBeatSyncTimeline,
+  onUpdateMediaWaveform,
+  onRelinkMissingMedia,
+  beatMarkersSec = [],
+  ffmpegAvailable = false,
+  lang = 'en',
+  onNewProject,
+  onSaveProjectJSON,
+  onRegisterCommands,
+  onLiveStateChange,
+  onOpenShortcutsModal,
   onOpenExport,
 }) => {
+  const t = TRANSLATIONS[lang];
   const [leftTab, setLeftTab] = useState<LeftTab>('media');
   const [rightTab, setRightTab] = useState<RightTab>('transform');
+  const [workspace, setWorkspace] = useState<EditorWorkspace>('editing');
   const [selectedClipId, setSelectedClipId] = useState<string | null>(
     project.clips[0]?.id ?? null
   );
@@ -118,12 +181,49 @@ export const ProTimelineEditor: React.FC<ProTimelineEditorProps> = ({
   const [newKeyframeEasing, setNewKeyframeEasing] = useState<KeyframeEasing>('ease-out');
   const [pxPerSec, setPxPerSec] = useState(48);
   const [snapEnabled, setSnapEnabled] = useState(true);
+  const [razorMode, setRazorMode] = useState(false);
   const [showLeftPanel, setShowLeftPanel] = useState(true);
   const [showRightPanel, setShowRightPanel] = useState(true);
+  const [showMixerPalette, setShowMixerPalette] = useState(false);
+  const [mixerTab, setMixerTab] = useState<MixerPaletteTab>('mixer');
+  const [showTimelinePanel, setShowTimelinePanel] = useState(true);
+  const [showAboutModal, setShowAboutModal] = useState(false);
   const [beatLabel, setBeatLabel] = useState<string | null>(null);
+  const [autoFocusNote, setAutoFocusNote] = useState<string | null>(null);
   const [lutError, setLutError] = useState<string | null>(null);
+  const [showShortcutsModal, setShowShortcutsModal] = useState(false);
+  const [dragOverTrackId, setDragOverTrackId] = useState<string | null>(null);
+  const [toastNote, setToastNote] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const lutInputRef = useRef<HTMLInputElement | null>(null);
+  const relinkInputRef = useRef<HTMLInputElement | null>(null);
+  const timelineScrollRef = useRef<HTMLDivElement | null>(null);
+
+  const webgl2Available = useMemo(() => isWebGL2FxSupported(), []);
+  const webcodecsAvailable = useMemo(
+    () => typeof window !== 'undefined' && 'VideoEncoder' in window,
+    []
+  );
+  const sequenceDims = useMemo(
+    () => getAspectDimensions(project.aspectRatio, 720),
+    [project.aspectRatio]
+  );
+
+  const showQuickNote = (msg: string) => {
+    setToastNote(msg);
+    window.setTimeout(() => setToastNote(null), 2600);
+  };
+
+  const missingMediaNames = useMemo(() => {
+    const names = new Set<string>();
+    project.clips.forEach((c) => {
+      if (c.mediaId && !mediaMap.has(c.mediaId) && !c.freezeFrameUrl) {
+        const cloudName = project.cloudMediaLinks?.[c.mediaId]?.name;
+        names.add(cloudName || c.label);
+      }
+    });
+    return Array.from(names);
+  }, [project.clips, project.cloudMediaLinks, mediaMap]);
 
   const selectSingleClip = (id: string | null) => {
     setSelectedClipId(id);
@@ -146,6 +246,7 @@ export const ProTimelineEditor: React.FC<ProTimelineEditorProps> = ({
     clipId: string;
     trackId: string;
     startClientX: number;
+    startClientY: number;
     origStartSec: number;
     origDurationSec: number;
     origTrimStartSec: number;
@@ -166,10 +267,12 @@ export const ProTimelineEditor: React.FC<ProTimelineEditorProps> = ({
     selectedClip,
     selectedClipIds,
     clipboardClips,
+    markers: project.markers || [],
     onPlayingChange,
     onTimeChange,
     onUndo,
     onRedo,
+    onOpenExport,
   });
   latestRef.current = {
     currentTime,
@@ -179,10 +282,12 @@ export const ProTimelineEditor: React.FC<ProTimelineEditorProps> = ({
     selectedClip,
     selectedClipIds,
     clipboardClips,
+    markers: project.markers || [],
     onPlayingChange,
     onTimeChange,
     onUndo,
     onRedo,
+    onOpenExport,
   };
 
   useEffect(() => {
@@ -234,6 +339,44 @@ export const ProTimelineEditor: React.FC<ProTimelineEditorProps> = ({
         return;
       }
 
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'x') {
+        const idsToCut =
+          s.selectedClipIds.length > 0
+            ? s.selectedClipIds
+            : s.selectedClip
+              ? [s.selectedClip.id]
+              : [];
+        if (idsToCut.length > 0) {
+          e.preventDefault();
+          const cutClips = s.clips.filter((c) => idsToCut.includes(c.id));
+          setClipboardClips(cutClips);
+          onUpdateProject((prev) => {
+            const delSet = new Set(expandLinkedClipIds(prev.clips, idsToCut));
+            const nextClips = prev.clips.filter((c) => !delSet.has(c.id));
+            const maxEnd = nextClips.reduce((m, c) => Math.max(m, c.startSec + c.durationSec), 6);
+            return { ...prev, clips: nextClips, durationSec: Number(maxEnd.toFixed(2)), updatedAt: Date.now() };
+          });
+          selectSingleClip(null);
+        }
+        return;
+      }
+
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'd' && s.selectedClip) {
+        e.preventDefault();
+        const copy: TimelineClip = {
+          ...s.selectedClip,
+          id: `clip_${crypto.randomUUID()}`,
+          startSec: Number((s.selectedClip.startSec + s.selectedClip.durationSec).toFixed(2)),
+        };
+        onUpdateProject((prev) => {
+          const nextClips = [...prev.clips, copy];
+          const maxEnd = nextClips.reduce((m, c) => Math.max(m, c.startSec + c.durationSec), 6);
+          return { ...prev, clips: nextClips, durationSec: Number(maxEnd.toFixed(2)), updatedAt: Date.now() };
+        });
+        selectSingleClip(copy.id);
+        return;
+      }
+
       if (e.code === 'Space') {
         e.preventDefault();
         s.onPlayingChange(!s.isPlaying);
@@ -254,15 +397,57 @@ export const ProTimelineEditor: React.FC<ProTimelineEditorProps> = ({
           selectSingleClip(result.newClipId);
           return { ...prev, clips: result.clips, updatedAt: Date.now() };
         });
+      } else if (e.code === 'KeyV' && !e.metaKey && !e.ctrlKey) {
+        e.preventDefault();
+        setRazorMode(false);
+      } else if (e.code === 'KeyC' && !e.metaKey && !e.ctrlKey) {
+        e.preventDefault();
+        setRazorMode(true);
+      } else if (e.code === 'KeyN' && !e.metaKey && !e.ctrlKey) {
+        e.preventDefault();
+        setSnapEnabled((v) => !v);
+      } else if (e.code === 'KeyM' && !e.metaKey && !e.ctrlKey) {
+        e.preventDefault();
+        const mkCount = s.markers.length + 1;
+        const newMk: ProjectMarker = {
+          id: `mk_${crypto.randomUUID()}`,
+          timeSec: Number(s.currentTime.toFixed(2)),
+          label: `Chapter ${mkCount}`,
+          color: '#F59E0B',
+        };
+        onUpdateProject((prev) => ({
+          ...prev,
+          markers: [...(prev.markers || []), newMk].sort((a, b) => a.timeSec - b.timeSec),
+          updatedAt: Date.now(),
+        }));
+        showQuickNote(`Marker added at ${formatTimecode(s.currentTime)}`);
+      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'a') {
+        e.preventDefault();
+        setSelectedClipIds(s.clips.map((c) => c.id));
+        if (s.clips[0]) setSelectedClipId(s.clips[0].id);
+      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'e') {
+        e.preventDefault();
+        s.onOpenExport();
+      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'i') {
+        e.preventDefault();
+        fileInputRef.current?.click();
+      } else if (e.key === '?' || (e.shiftKey && e.key === '/')) {
+        e.preventDefault();
+        setShowShortcutsModal((v) => !v);
+      } else if (e.shiftKey && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        const viewW = timelineScrollRef.current?.clientWidth ?? 760;
+        const targetZoom = Math.max(20, Math.min(110, Math.floor((viewW - 220) / Math.max(4, s.durationSec + 2))));
+        setPxPerSec(targetZoom);
       } else if (
         (e.key === 'Delete' || e.key === 'Backspace') &&
         (s.selectedClipIds.length > 0 || s.selectedClip)
       ) {
         e.preventDefault();
-        const delSet = new Set(
-          s.selectedClipIds.length > 0 ? s.selectedClipIds : s.selectedClip ? [s.selectedClip.id] : []
-        );
+        const baseIds =
+          s.selectedClipIds.length > 0 ? s.selectedClipIds : s.selectedClip ? [s.selectedClip.id] : [];
         onUpdateProject((prev) => {
+          const delSet = new Set(expandLinkedClipIds(prev.clips, baseIds));
           const nextClips = prev.clips.filter((c) => !delSet.has(c.id));
           const maxEnd = nextClips.reduce((m, c) => Math.max(m, c.startSec + c.durationSec), 6);
           return { ...prev, clips: nextClips, durationSec: Number(maxEnd.toFixed(2)), updatedAt: Date.now() };
@@ -288,30 +473,50 @@ export const ProTimelineEditor: React.FC<ProTimelineEditorProps> = ({
         const snapPoints = snapEnabled
           ? [
               currentTime,
+              ...beatMarkersSec,
               ...prev.clips
                 .filter((c) => c.id !== drag.clipId)
                 .flatMap((c) => [c.startSec, c.startSec + c.durationSec]),
             ]
           : [];
 
-        const nextClips = prev.clips.map((c) => {
-          if (c.id !== drag.clipId) return c;
-          if (drag.mode === 'move') {
-            let nextStart = Math.max(0, drag.origStartSec + deltaSec);
-            if (snapEnabled) {
-              for (const sp of snapPoints) {
-                if (Math.abs(nextStart - sp) < 0.22) {
-                  nextStart = sp;
-                  break;
-                }
-                if (Math.abs(nextStart + drag.origDurationSec - sp) < 0.22) {
-                  nextStart = Math.max(0, sp - drag.origDurationSec);
-                  break;
-                }
+        if (drag.mode === 'move') {
+          let nextStart = Math.max(0, drag.origStartSec + deltaSec);
+          if (snapEnabled) {
+            for (const sp of snapPoints) {
+              if (Math.abs(nextStart - sp) < 0.22) {
+                nextStart = sp;
+                break;
+              }
+              if (Math.abs(nextStart + drag.origDurationSec - sp) < 0.22) {
+                nextStart = Math.max(0, sp - drag.origDurationSec);
+                break;
               }
             }
-            return { ...c, startSec: Number(nextStart.toFixed(2)) };
           }
+          // Cross-track vertical dragging between compatible tracks
+          let targetTrackId = drag.trackId;
+          const deltaRows = Math.round((e.clientY - drag.startClientY) / 56);
+          if (deltaRows !== 0) {
+            const origIdx = prev.tracks.findIndex((tr) => tr.id === drag.trackId);
+            const movingClip = prev.clips.find((cl) => cl.id === drag.clipId);
+            const candidateIdx = Math.max(0, Math.min(prev.tracks.length - 1, origIdx + deltaRows));
+            const candidate = prev.tracks[candidateIdx];
+            if (candidate && movingClip && !candidate.locked) {
+              const compatible =
+                candidate.type === movingClip.type ||
+                ((candidate.type === 'video' || candidate.type === 'image') &&
+                  (movingClip.type === 'video' || movingClip.type === 'image'));
+              if (compatible) targetTrackId = candidate.id;
+            }
+          }
+          const nextClips = moveClipsWithLinkedGroup(prev.clips, drag.clipId, nextStart, targetTrackId);
+          const maxEnd = nextClips.reduce((m, c) => Math.max(m, c.startSec + c.durationSec), 6);
+          return { ...prev, clips: nextClips, durationSec: Number(maxEnd.toFixed(2)), updatedAt: Date.now() };
+        }
+
+        const nextClips = prev.clips.map((c) => {
+          if (c.id !== drag.clipId) return c;
           if (drag.mode === 'trim_left') {
             const maxShift = drag.origDurationSec - 0.4;
             const minShift = -drag.origStartSec;
@@ -342,7 +547,7 @@ export const ProTimelineEditor: React.FC<ProTimelineEditorProps> = ({
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
     };
-  }, [pxPerSec, snapEnabled, currentTime]);
+  }, [pxPerSec, snapEnabled, currentTime, beatMarkersSec]);
 
   const updateSelectedClip = (
     updater: (clip: TimelineClip) => TimelineClip,
@@ -356,13 +561,14 @@ export const ProTimelineEditor: React.FC<ProTimelineEditorProps> = ({
     }, recordHistory);
   };
 
-  const addMediaClipToTimeline = (media: MediaItem) => {
-    const trackId = media.type === 'audio' ? 'track_audio_sfx' : 'track_video_main';
+  const addMediaClipToTimeline = (media: MediaItem, dropTrackId?: string, dropStartSec?: number) => {
+    const trackId =
+      dropTrackId || (media.type === 'audio' ? 'track_audio_sfx' : 'track_video_main');
     const existingOnTrack = project.clips.filter((c) => c.trackId === trackId);
-    const appendStart = existingOnTrack.reduce(
-      (max, c) => Math.max(max, c.startSec + c.durationSec),
-      0
-    );
+    const appendStart =
+      typeof dropStartSec === 'number'
+        ? Math.max(0, dropStartSec)
+        : existingOnTrack.reduce((max, c) => Math.max(max, c.startSec + c.durationSec), 0);
     const dur = media.durationSec ? Math.min(15, Math.max(2, media.durationSec)) : 4;
     const newClip: TimelineClip = {
       id: `clip_${crypto.randomUUID()}`,
@@ -382,6 +588,8 @@ export const ProTimelineEditor: React.FC<ProTimelineEditorProps> = ({
       transform: { x: 0, y: 0, scale: 1, rotation: 0 },
       flipH: false,
       flipV: false,
+      blendMode: 'source-over',
+      maskShape: 'none',
       crop: { top: 0, right: 0, bottom: 0, left: 0 },
       transitionIn: 'crossfade',
       transitionDurationSec: 0.5,
@@ -394,7 +602,7 @@ export const ProTimelineEditor: React.FC<ProTimelineEditorProps> = ({
       const maxEnd = nextClips.reduce((m, c) => Math.max(m, c.startSec + c.durationSec), 6);
       return { ...prev, clips: nextClips, durationSec: Number(maxEnd.toFixed(2)), updatedAt: Date.now() };
     });
-    setSelectedClipId(newClip.id);
+    selectSingleClip(newClip.id);
   };
 
   const addTextPresetToTimeline = (
@@ -560,17 +768,452 @@ export const ProTimelineEditor: React.FC<ProTimelineEditorProps> = ({
   };
 
   const handleDeleteClip = () => {
-    const delSet = new Set(
-      selectedClipIds.length > 0 ? selectedClipIds : selectedClip ? [selectedClip.id] : []
-    );
-    if (delSet.size === 0) return;
+    const baseIds =
+      selectedClipIds.length > 0 ? selectedClipIds : selectedClip ? [selectedClip.id] : [];
+    if (baseIds.length === 0) return;
     onUpdateProject((prev) => {
+      const delSet = new Set(expandLinkedClipIds(prev.clips, baseIds));
       const nextClips = prev.clips.filter((c) => !delSet.has(c.id));
       const maxEnd = nextClips.reduce((m, c) => Math.max(m, c.startSec + c.durationSec), 6);
       return { ...prev, clips: nextClips, durationSec: Number(maxEnd.toFixed(2)), updatedAt: Date.now() };
     });
     selectSingleClip(null);
   };
+
+  const handleRippleDelete = () => {
+    const baseIds =
+      selectedClipIds.length > 0 ? selectedClipIds : selectedClip ? [selectedClip.id] : [];
+    if (baseIds.length === 0) return;
+    onUpdateProject((prev) => {
+      const ids = expandLinkedClipIds(prev.clips, baseIds);
+      const nextClips = rippleDeleteClips(prev.clips, ids);
+      const maxEnd = nextClips.reduce((m, c) => Math.max(m, c.startSec + c.durationSec), 6);
+      return { ...prev, clips: nextClips, durationSec: Number(maxEnd.toFixed(2)), updatedAt: Date.now() };
+    });
+    selectSingleClip(null);
+  };
+
+  const handleFreezeFrame = () => {
+    const snapUrl = captureCanvasThumbnail(project, mediaMap, currentTime, 960, 540);
+    if (!snapUrl) {
+      showQuickNote('No visual frame at playhead to freeze.');
+      return;
+    }
+    const freezeClip: TimelineClip = {
+      id: `clip_freeze_${crypto.randomUUID()}`,
+      trackId: 'track_video_main',
+      type: 'image',
+      label: `Freeze ${formatTimecode(currentTime)}`,
+      startSec: Number(currentTime.toFixed(2)),
+      durationSec: 2,
+      trimStartSec: 0,
+      speed: 1,
+      opacity: 1,
+      volume: 0,
+      fadeInSec: 0,
+      fadeOutSec: 0.15,
+      muted: false,
+      transform: { x: 0, y: 0, scale: 1, rotation: 0 },
+      flipH: false,
+      flipV: false,
+      crop: { top: 0, right: 0, bottom: 0, left: 0 },
+      transitionIn: 'crossfade',
+      transitionDurationSec: 0,
+      motionPreset: 'static',
+      effects: createDefaultEffects('natural'),
+      freezeFrameUrl: snapUrl,
+      keyframes: [],
+    };
+    onUpdateProject((prev) => {
+      const nextClips = [...prev.clips, freezeClip];
+      const maxEnd = nextClips.reduce((m, c) => Math.max(m, c.startSec + c.durationSec), 6);
+      return { ...prev, clips: nextClips, durationSec: Number(maxEnd.toFixed(2)), updatedAt: Date.now() };
+    });
+    selectSingleClip(freezeClip.id);
+    showQuickNote('Freeze frame added (2s still)');
+  };
+
+  const handleAddMarkerAtPlayhead = () => {
+    const markerNum = (project.markers?.length || 0) + 1;
+    const newMarker: ProjectMarker = {
+      id: `mk_${crypto.randomUUID()}`,
+      timeSec: Number(currentTime.toFixed(2)),
+      label: `Chapter ${markerNum}`,
+      color: '#F59E0B',
+    };
+    onUpdateProject((prev) => ({
+      ...prev,
+      markers: [...(prev.markers || []), newMarker].sort((a, b) => a.timeSec - b.timeSec),
+      updatedAt: Date.now(),
+    }));
+    showQuickNote(`Marker added at ${formatTimecode(currentTime)}`);
+  };
+
+  const handleExportChapters = () => {
+    const markers = project.markers || [];
+    if (markers.length === 0) {
+      showQuickNote('Add markers first to export chapters.');
+      return;
+    }
+    const content = formatYouTubeChapters(markers);
+    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${project.name.replace(/\s+/g, '_')}_chapters.txt`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    showQuickNote('Exported YouTube chapters .txt');
+  };
+
+  const handleFitTimeline = () => {
+    const viewW = timelineScrollRef.current?.clientWidth ?? 760;
+    const targetZoom = Math.max(20, Math.min(110, Math.floor((viewW - 220) / Math.max(4, project.durationSec + 2))));
+    setPxPerSec(targetZoom);
+  };
+
+  const handleExtractAudioFromVideo = () => {
+    if (!selectedClip || selectedClip.type !== 'video' || !selectedClip.mediaId) return;
+    const linkId = selectedClip.linkedGroupId || `link_${crypto.randomUUID()}`;
+    const audioClipId = `clip_extaudio_${crypto.randomUUID()}`;
+    const mediaId = selectedClip.mediaId;
+    const audioClip: TimelineClip = {
+      id: audioClipId,
+      trackId: 'track_audio_sfx',
+      mediaId,
+      type: 'audio',
+      label: `${selectedClip.label} (Audio)`,
+      startSec: selectedClip.startSec,
+      durationSec: selectedClip.durationSec,
+      trimStartSec: selectedClip.trimStartSec,
+      speed: selectedClip.speed,
+      opacity: 1,
+      volume: selectedClip.volume > 0 ? selectedClip.volume : 0.9,
+      fadeInSec: 0.1,
+      fadeOutSec: 0.15,
+      muted: false,
+      transform: { x: 0, y: 0, scale: 1, rotation: 0 },
+      flipH: false,
+      flipV: false,
+      linkedGroupId: linkId,
+      crop: { top: 0, right: 0, bottom: 0, left: 0 },
+      transitionIn: 'crossfade',
+      transitionDurationSec: 0,
+      motionPreset: 'static',
+      effects: createDefaultEffects('natural'),
+      keyframes: [],
+    };
+    onUpdateProject((prev) => {
+      const hasAudioTrack = prev.tracks.some((tr) => tr.id === 'track_audio_sfx');
+      const nextTracks = hasAudioTrack
+        ? prev.tracks
+        : [
+            ...prev.tracks,
+            {
+              id: 'track_audio_sfx',
+              name: 'A2 · SFX & Voiceover',
+              type: 'audio' as TrackType,
+              muted: false,
+              locked: false,
+              visible: true,
+            },
+          ];
+      const nextClips = prev.clips.map((c) =>
+        c.id === selectedClip.id ? { ...c, muted: true, linkedGroupId: linkId } : c
+      );
+      return {
+        ...prev,
+        tracks: nextTracks,
+        clips: [...nextClips, audioClip],
+        updatedAt: Date.now(),
+      };
+    });
+    selectSingleClip(audioClipId);
+    setRightTab('audio');
+    showQuickNote('Audio extracted & linked with video');
+
+    // Decode real waveform peaks asynchronously
+    const media = mediaMap.get(mediaId);
+    if (media?.url && onUpdateMediaWaveform) {
+      decodeAudioPeaksFromUrl(media.url, 36).then((peaks) => {
+        if (peaks.length > 0) onUpdateMediaWaveform(mediaId, peaks);
+      });
+    }
+  };
+
+  const handleAutoDetectSubjectFocus = () => {
+    if (!selectedClip || !selectedClip.mediaId) return;
+    const media = mediaMap.get(selectedClip.mediaId);
+    if (!media) return;
+    const source =
+      selectedClip.type === 'video' ? getCachedVideo(media.url) : getCachedImage(media.url);
+    if (!source) {
+      setAutoFocusNote('Preview frame not ready yet — scrub onto clip first.');
+      window.setTimeout(() => setAutoFocusNote(null), 2500);
+      return;
+    }
+    const detected = detectSubjectFocusFromSource(source);
+    updateSelectedClip((c) => ({
+      ...c,
+      effects: applyAutoFocusToEffects(c.effects, detected),
+    }));
+    setAutoFocusNote(
+      `Focus ${detected.focusX}%, ${detected.focusY}% (${Math.round(detected.confidence * 100)}%)`
+    );
+    window.setTimeout(() => setAutoFocusNote(null), 3000);
+  };
+
+  const handleUnlinkClip = () => {
+    if (!selectedClip?.linkedGroupId) return;
+    const gid = selectedClip.linkedGroupId;
+    onUpdateProject((prev) => ({
+      ...prev,
+      clips: prev.clips.map((c) => (c.linkedGroupId === gid ? { ...c, linkedGroupId: undefined } : c)),
+      updatedAt: Date.now(),
+    }));
+    showQuickNote('Clip group unlinked');
+  };
+
+  const handleResetClipGrading = () => {
+    if (!selectedClip) return;
+    updateSelectedClip((c) => ({
+      ...c,
+      effects: createDefaultEffects('natural'),
+    }));
+    showQuickNote('Color grading reset to Natural');
+  };
+
+  const handleSelectAllClips = () => {
+    setSelectedClipIds(project.clips.map((c) => c.id));
+    if (project.clips[0]) setSelectedClipId(project.clips[0].id);
+  };
+
+  const handleCopySelection = () => {
+    const ids =
+      selectedClipIds.length > 0 ? selectedClipIds : selectedClip ? [selectedClip.id] : [];
+    if (ids.length === 0) return;
+    setClipboardClips(project.clips.filter((c) => ids.includes(c.id)));
+    showQuickNote(`Copied ${ids.length} clip${ids.length > 1 ? 's' : ''}`);
+  };
+
+  const handlePasteClipboard = () => {
+    if (clipboardClips.length === 0) return;
+    const minStart = clipboardClips.reduce((m, c) => Math.min(m, c.startSec), Infinity);
+    const pasted: TimelineClip[] = clipboardClips.map((c) => ({
+      ...c,
+      id: `clip_${crypto.randomUUID()}`,
+      startSec: Number(Math.max(0, currentTime + (c.startSec - minStart)).toFixed(2)),
+    }));
+    onUpdateProject((prev) => {
+      const nextClips = [...prev.clips, ...pasted];
+      const maxEnd = nextClips.reduce((m, c) => Math.max(m, c.startSec + c.durationSec), 6);
+      return { ...prev, clips: nextClips, durationSec: Number(maxEnd.toFixed(2)), updatedAt: Date.now() };
+    });
+    setSelectedClipId(pasted[0].id);
+    setSelectedClipIds(pasted.map((c) => c.id));
+  };
+
+  const handleJumpMarker = (dir: -1 | 1) => {
+    const sorted = [...(project.markers || [])].sort((a, b) => a.timeSec - b.timeSec);
+    if (sorted.length === 0) return;
+    if (dir === 1) {
+      const next = sorted.find((m) => m.timeSec > currentTime + 0.05) || sorted[0];
+      onTimeChange(next.timeSec);
+    } else {
+      const prev = [...sorted].reverse().find((m) => m.timeSec < currentTime - 0.05) || sorted[sorted.length - 1];
+      onTimeChange(prev.timeSec);
+    }
+  };
+
+  const handleClearMarkers = () => {
+    onUpdateProject((prev) => ({ ...prev, markers: [], updatedAt: Date.now() }));
+    showQuickNote('Markers cleared');
+  };
+
+  const handleSaveProjectJSON = () => {
+    if (onSaveProjectJSON) {
+      onSaveProjectJSON();
+      return;
+    }
+    const blob = new Blob([JSON.stringify(project, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${project.name.replace(/\s+/g, '_')}.vmproj.json`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    showQuickNote('Project JSON downloaded');
+  };
+
+  const handleSetWorkspace = (ws: EditorWorkspace) => {
+    setWorkspace(ws);
+    setShowLeftPanel(true);
+    setShowRightPanel(true);
+    setShowTimelinePanel(true);
+    if (ws === 'editing') {
+      setLeftTab('media');
+      setRightTab('transform');
+      setShowMixerPalette(false);
+    } else if (ws === 'color') {
+      setLeftTab('effects');
+      setRightTab('color');
+      setShowMixerPalette(true);
+      setMixerTab('scopes');
+    } else if (ws === 'audio') {
+      setLeftTab('audio');
+      setRightTab('audio');
+      setShowMixerPalette(true);
+      setMixerTab('mixer');
+    } else if (ws === 'titles') {
+      setLeftTab('text');
+      setRightTab('text');
+      setShowMixerPalette(false);
+    }
+  };
+
+  const handleCutSelection = () => {
+    const ids =
+      selectedClipIds.length > 0 ? selectedClipIds : selectedClip ? [selectedClip.id] : [];
+    if (ids.length === 0) return;
+    setClipboardClips(project.clips.filter((c) => ids.includes(c.id)));
+    onUpdateProject((prev) => {
+      const delSet = new Set(expandLinkedClipIds(prev.clips, ids));
+      const nextClips = prev.clips.filter((c) => !delSet.has(c.id));
+      const maxEnd = nextClips.reduce((m, c) => Math.max(m, c.startSec + c.durationSec), 6);
+      return { ...prev, clips: nextClips, durationSec: Number(maxEnd.toFixed(2)), updatedAt: Date.now() };
+    });
+    selectSingleClip(null);
+    showQuickNote(`Cut ${ids.length} clip${ids.length > 1 ? 's' : ''}`);
+  };
+
+  const handleBeatSyncAction = onBeatSyncTimeline
+    ? async () => {
+        const res = await onBeatSyncTimeline();
+        setBeatLabel(`Synced · ${res.bpm} BPM`);
+        window.setTimeout(() => setBeatLabel(null), 3500);
+      }
+    : undefined;
+
+  // Keep global StudioMenuBar synced with live Pro Editor state
+  useEffect(() => {
+    if (!onLiveStateChange) return;
+    onLiveStateChange({
+      hasSelection: Boolean(selectedClip),
+      hasClipboard: clipboardClips.length > 0,
+      canExtractAudio: Boolean(selectedClip?.type === 'video' && selectedClip.mediaId),
+      isSelectedLinked: Boolean(selectedClip?.linkedGroupId),
+      isSelectedMuted: Boolean(selectedClip?.muted),
+      markerCount: project.markers?.length || 0,
+      clipCount: project.clips.length,
+      snapEnabled,
+      razorMode,
+      showLeftPanel,
+      showRightPanel,
+      showMixerPalette,
+      showTimelinePanel,
+      workspace,
+    });
+  }, [
+    onLiveStateChange,
+    selectedClip,
+    clipboardClips.length,
+    project.markers?.length,
+    project.clips.length,
+    snapEnabled,
+    razorMode,
+    showLeftPanel,
+    showRightPanel,
+    showMixerPalette,
+    showTimelinePanel,
+    workspace,
+  ]);
+
+  // Keep a ref to latest command handlers so global menu bar always invokes fresh closures
+  const commandRef = useRef<EditorLiveCommands | null>(null);
+  commandRef.current = {
+    importMedia: () => fileInputRef.current?.click(),
+    exportChapters: handleExportChapters,
+    copy: handleCopySelection,
+    cut: handleCutSelection,
+    paste: handlePasteClipboard,
+    duplicate: handleDuplicateClip,
+    deleteClip: handleDeleteClip,
+    rippleDelete: handleRippleDelete,
+    selectAll: handleSelectAllClips,
+    deselectAll: () => selectSingleClip(null),
+    addTrack: (type) => handleAddTrack(type),
+    beatSync: handleBeatSyncAction,
+    fitTimeline: handleFitTimeline,
+    splitAtPlayhead: handleSplitAtPlayhead,
+    freezeFrame: handleFreezeFrame,
+    extractAudio: handleExtractAudioFromVideo,
+    toggleClipMute: () => {
+      if (selectedClip) updateSelectedClip((c) => ({ ...c, muted: !c.muted }));
+    },
+    unlinkClip: handleUnlinkClip,
+    autoFocus: handleAutoDetectSubjectFocus,
+    resetGrading: handleResetClipGrading,
+    addMarker: handleAddMarkerAtPlayhead,
+    jumpPrevMarker: () => handleJumpMarker(-1),
+    jumpNextMarker: () => handleJumpMarker(1),
+    clearMarkers: handleClearMarkers,
+    zoomIn: () => setPxPerSec((z) => Math.min(110, z + 12)),
+    zoomOut: () => setPxPerSec((z) => Math.max(20, z - 12)),
+    toggleSnap: () => setSnapEnabled((v) => !v),
+    setRazorMode: setRazorMode,
+    setWorkspace: handleSetWorkspace,
+    setSidebarTab: () => {},
+    toggleLeftPanel: () => setShowLeftPanel((v) => !v),
+    toggleRightPanel: () => setShowRightPanel((v) => !v),
+    toggleMixerPalette: () => setShowMixerPalette((v) => !v),
+    toggleTimelinePanel: () => setShowTimelinePanel((v) => !v),
+  };
+
+  useEffect(() => {
+    if (!onRegisterCommands) return;
+    const proxy: EditorLiveCommands = {
+      importMedia: () => commandRef.current?.importMedia(),
+      exportChapters: () => commandRef.current?.exportChapters(),
+      copy: () => commandRef.current?.copy(),
+      cut: () => commandRef.current?.cut(),
+      paste: () => commandRef.current?.paste(),
+      duplicate: () => commandRef.current?.duplicate(),
+      deleteClip: () => commandRef.current?.deleteClip(),
+      rippleDelete: () => commandRef.current?.rippleDelete(),
+      selectAll: () => commandRef.current?.selectAll(),
+      deselectAll: () => commandRef.current?.deselectAll(),
+      addTrack: (type) => commandRef.current?.addTrack(type),
+      beatSync: onBeatSyncTimeline ? () => commandRef.current?.beatSync?.() : undefined,
+      fitTimeline: () => commandRef.current?.fitTimeline(),
+      splitAtPlayhead: () => commandRef.current?.splitAtPlayhead(),
+      freezeFrame: () => commandRef.current?.freezeFrame(),
+      extractAudio: () => commandRef.current?.extractAudio(),
+      toggleClipMute: () => commandRef.current?.toggleClipMute(),
+      unlinkClip: () => commandRef.current?.unlinkClip(),
+      autoFocus: () => commandRef.current?.autoFocus(),
+      resetGrading: () => commandRef.current?.resetGrading(),
+      addMarker: () => commandRef.current?.addMarker(),
+      jumpPrevMarker: () => commandRef.current?.jumpPrevMarker(),
+      jumpNextMarker: () => commandRef.current?.jumpNextMarker(),
+      clearMarkers: () => commandRef.current?.clearMarkers(),
+      zoomIn: () => commandRef.current?.zoomIn(),
+      zoomOut: () => commandRef.current?.zoomOut(),
+      toggleSnap: () => commandRef.current?.toggleSnap(),
+      setRazorMode: (active) => commandRef.current?.setRazorMode(active),
+      setWorkspace: (ws) => commandRef.current?.setWorkspace(ws),
+      setSidebarTab: (tab) => commandRef.current?.setSidebarTab(tab),
+      toggleLeftPanel: () => commandRef.current?.toggleLeftPanel(),
+      toggleRightPanel: () => commandRef.current?.toggleRightPanel(),
+      toggleMixerPalette: () => commandRef.current?.toggleMixerPalette(),
+      toggleTimelinePanel: () => commandRef.current?.toggleTimelinePanel(),
+    };
+    onRegisterCommands(proxy);
+    return () => onRegisterCommands(null);
+  }, [onRegisterCommands, Boolean(onBeatSyncTimeline)]);
 
   const toggleTrackProp = (trackId: string, prop: 'muted' | 'locked' | 'visible') => {
     onUpdateProject((prev) => ({
@@ -620,113 +1263,91 @@ export const ProTimelineEditor: React.FC<ProTimelineEditorProps> = ({
   const timelineWidthPx = Math.max(800, Math.ceil((project.durationSec + 6) * pxPerSec));
 
   return (
-    <div className="flex flex-col gap-3">
-      {/* Desktop Editor Action Toolbar */}
-      <div className="bg-[#13161D] border border-[#222734] rounded-xl px-3 py-2 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            onClick={() => setShowLeftPanel((v) => !v)}
-            title="Toggle Asset Panel"
-            className={`p-2 rounded-lg text-xs transition-colors ${
-              showLeftPanel ? 'bg-[#1E2430] text-emerald-400' : 'text-slate-400 hover:text-white'
-            }`}
-          >
-            <PanelLeft className="w-4 h-4" />
-          </button>
-
-          <div className="h-4 w-px bg-[#252B3B] mx-1" />
-
-          <button
-            type="button"
-            onClick={onUndo}
-            disabled={!canUndo}
-            title="Undo"
-            className="p-2 rounded-lg text-slate-300 hover:text-white hover:bg-[#1E2430] disabled:opacity-30"
-          >
-            <Undo2 className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            onClick={onRedo}
-            disabled={!canRedo}
-            title="Redo"
-            className="p-2 rounded-lg text-slate-300 hover:text-white hover:bg-[#1E2430] disabled:opacity-30"
-          >
-            <Redo2 className="w-4 h-4" />
-          </button>
-
-          <div className="h-4 w-px bg-[#252B3B] mx-1" />
-
-          <button
-            type="button"
-            onClick={handleSplitAtPlayhead}
-            disabled={!selectedClip}
-            className="px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-200 hover:bg-[#1E2430] disabled:opacity-35 flex items-center gap-1.5 whitespace-nowrap shrink-0"
-          >
-            <Scissors className="w-3.5 h-3.5 text-emerald-400" />
-            <span>Split</span>
-          </button>
-          <button
-            type="button"
-            onClick={handleDuplicateClip}
-            disabled={!selectedClip}
-            className="px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-200 hover:bg-[#1E2430] disabled:opacity-35 flex items-center gap-1.5 whitespace-nowrap shrink-0"
-          >
-            <Copy className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Duplicate</span>
-          </button>
-          <button
-            type="button"
-            onClick={handleDeleteClip}
-            disabled={!selectedClip}
-            className="px-2.5 py-1.5 rounded-lg text-xs font-medium text-rose-400 hover:bg-rose-500/10 disabled:opacity-35 flex items-center gap-1.5 whitespace-nowrap shrink-0"
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Delete</span>
-          </button>
-
-          {onBeatSyncTimeline && (
-            <>
-              <div className="h-4 w-px bg-[#252B3B] mx-1" />
-              <button
-                type="button"
-                onClick={async () => {
-                  const res = await onBeatSyncTimeline();
-                  setBeatLabel(`Synced · ${res.bpm} BPM`);
-                  window.setTimeout(() => setBeatLabel(null), 3500);
-                }}
-                className="px-2.5 py-1.5 rounded-lg text-xs font-medium text-amber-300 hover:bg-amber-500/10 flex items-center gap-1.5 whitespace-nowrap shrink-0"
-                title="Align visual cuts to active music track beats"
-              >
-                <Activity className="w-3.5 h-3.5" />
-                <span>{beatLabel || 'Beat-Sync'}</span>
-              </button>
-            </>
-          )}
-        </div>
-
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setShowRightPanel((v) => !v)}
-            title="Toggle Inspector Panel"
-            className={`p-2 rounded-lg text-xs transition-colors ${
-              showRightPanel ? 'bg-[#1E2430] text-emerald-400' : 'text-slate-400 hover:text-white'
-            }`}
-          >
-            <PanelRight className="w-4 h-4" />
-          </button>
-
-          <button
-            type="button"
-            onClick={onOpenExport}
-            className="px-4 py-1.5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold rounded-lg whitespace-nowrap shrink-0"
-          >
-            Export Video
-          </button>
-        </div>
+    <div className="flex flex-col gap-2.5">
+      {/* Standard Video Editing Tools Bar (Global Title Bar & Menu Bar sit above the workspace) */}
+      <div className="flex flex-col gap-1">
+        <EditorStandardToolbar
+          canUndo={canUndo}
+          canRedo={canRedo}
+          hasSelection={Boolean(selectedClip)}
+          canExtractAudio={Boolean(selectedClip?.type === 'video' && selectedClip.mediaId)}
+          isSelectedLinked={Boolean(selectedClip?.linkedGroupId)}
+          razorMode={razorMode}
+          snapEnabled={snapEnabled}
+          workspace={workspace}
+          showLeftPanel={showLeftPanel}
+          showRightPanel={showRightPanel}
+          showMixerPalette={showMixerPalette}
+          showTimelinePanel={showTimelinePanel}
+          beatLabel={beatLabel}
+          lang={lang}
+          onUndo={onUndo}
+          onRedo={onRedo}
+          onSetRazorMode={setRazorMode}
+          onSplit={handleSplitAtPlayhead}
+          onDuplicate={handleDuplicateClip}
+          onDelete={handleDeleteClip}
+          onRippleDelete={handleRippleDelete}
+          onFreezeFrame={handleFreezeFrame}
+          onExtractAudio={handleExtractAudioFromVideo}
+          onUnlinkClip={handleUnlinkClip}
+          onToggleSnap={() => setSnapEnabled((v) => !v)}
+          onAddMarker={handleAddMarkerAtPlayhead}
+          onBeatSync={handleBeatSyncAction}
+          onSetWorkspace={handleSetWorkspace}
+          onToggleLeftPanel={() => setShowLeftPanel((v) => !v)}
+          onToggleRightPanel={() => setShowRightPanel((v) => !v)}
+          onToggleMixerPalette={() => setShowMixerPalette((v) => !v)}
+          onToggleTimelinePanel={() => setShowTimelinePanel((v) => !v)}
+          onOpenShortcuts={() => (onOpenShortcutsModal ? onOpenShortcutsModal() : setShowShortcutsModal(true))}
+          onOpenExport={onOpenExport}
+        />
+        {toastNote && (
+          <div className="self-end px-2.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/35 text-[11px] font-medium text-emerald-300">
+            {toastNote}
+          </div>
+        )}
       </div>
+
+      {/* Missing Media Relink Banner */}
+      {missingMediaNames.length > 0 && (
+        <div className="bg-amber-950/50 border border-amber-500/40 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="flex items-center gap-2 text-amber-200">
+            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+            <span>
+              {t.editorMissingMedia ?? 'Missing local media for'}:{' '}
+              <strong className="text-white">{missingMediaNames.slice(0, 3).join(', ')}</strong>
+              {missingMediaNames.length > 3 ? ` +${missingMediaNames.length - 3} more` : ''}
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => relinkInputRef.current?.click()}
+              className="px-3 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold"
+            >
+              {t.editorRelinkFiles ?? 'Relink Files'}
+            </button>
+            <input
+              ref={relinkInputRef}
+              type="file"
+              multiple
+              accept="image/*,video/*,audio/*"
+              className="hidden"
+              onChange={async (e) => {
+                if (!e.target.files || e.target.files.length === 0) return;
+                if (onRelinkMissingMedia) {
+                  await onRelinkMissingMedia(e.target.files);
+                } else {
+                  await onImportFiles(e.target.files);
+                }
+                e.target.value = '';
+                showQuickNote('Media relinked');
+              }}
+            />
+          </div>
+        </div>
+      )}
 
       {/* Main 3-Column Studio Workspace */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-stretch">
@@ -790,8 +1411,14 @@ export const ProTimelineEditor: React.FC<ProTimelineEditorProps> = ({
                       <button
                         key={m.id}
                         type="button"
+                        draggable
+                        onDragStart={(e) => {
+                          e.dataTransfer.setData('application/vm-media-id', m.id);
+                          e.dataTransfer.effectAllowed = 'copy';
+                        }}
                         onClick={() => addMediaClipToTimeline(m)}
-                        className="group relative aspect-video bg-[#0B0D11] border border-[#222734] hover:border-emerald-500 rounded-lg overflow-hidden text-left"
+                        title="Click to append or drag directly onto any track"
+                        className="group relative aspect-video bg-[#0B0D11] border border-[#222734] hover:border-emerald-500 rounded-lg overflow-hidden text-left cursor-grab active:cursor-grabbing"
                       >
                         {m.thumbnailUrl ? (
                           <img src={m.thumbnailUrl} alt={m.name} className="w-full h-full object-cover" />
@@ -864,19 +1491,8 @@ export const ProTimelineEditor: React.FC<ProTimelineEditorProps> = ({
               )}
 
               {leftTab === 'transitions' && (
-                <div className="grid grid-cols-2 gap-2">
-                  {(
-                    [
-                      { id: 'crossfade', label: 'Crossfade' },
-                      { id: 'slide_left', label: 'Slide Left' },
-                      { id: 'slide_up', label: 'Slide Up' },
-                      { id: 'zoom_in', label: 'Zoom In' },
-                      { id: 'wipe_right', label: 'Mask Wipe' },
-                      { id: 'split_reveal', label: 'Split Reveal' },
-                      { id: 'film_burn', label: 'Film Burn' },
-                      { id: 'glitch', label: 'RGB Glitch' },
-                    ] as Array<{ id: TransitionType; label: string }>
-                  ).map((tr) => (
+                <div className="grid grid-cols-2 gap-1.5">
+                  {TRANSITION_CATALOG.map((tr) => (
                     <button
                       key={tr.id}
                       type="button"
@@ -884,9 +1500,14 @@ export const ProTimelineEditor: React.FC<ProTimelineEditorProps> = ({
                       onClick={() =>
                         updateSelectedClip((c) => ({ ...c, transitionIn: tr.id }))
                       }
-                      className="p-2.5 rounded-lg bg-[#0B0D11] border border-[#222734] hover:border-emerald-500 text-xs text-slate-200 text-left disabled:opacity-40"
+                      className={`p-2 rounded-lg bg-[#0B0D11] border text-left disabled:opacity-40 transition-colors ${
+                        selectedClip?.transitionIn === tr.id
+                          ? 'border-emerald-500 text-emerald-300'
+                          : 'border-[#222734] hover:border-emerald-500 text-slate-200'
+                      }`}
                     >
-                      {tr.label}
+                      <div className="text-[11px] font-medium truncate">{tr.label}</div>
+                      <div className="text-[9px] text-slate-500 uppercase">{tr.tag}</div>
                     </button>
                   ))}
                 </div>
@@ -988,25 +1609,16 @@ export const ProTimelineEditor: React.FC<ProTimelineEditorProps> = ({
 
               {leftTab === 'overlays' && (
                 <div className="flex flex-col gap-3">
-                  <div className="grid grid-cols-2 gap-2">
-                    {(
-                      [
-                        { id: 'particles', label: 'Particles' },
-                        { id: 'light_leak', label: 'Light Leak' },
-                        { id: 'film_grain', label: 'Film Grain' },
-                        { id: 'bokeh', label: 'Golden Bokeh' },
-                        { id: 'scanlines', label: 'Scanlines' },
-                        { id: 'vignette_frame', label: 'Letterbox' },
-                        { id: 'neon_border', label: 'Neon Border' },
-                      ] as Array<{ id: OverlayKind; label: string }>
-                    ).map((ov) => (
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {OVERLAY_FX_CATALOG.filter((o) => o.id !== 'none').map((ov) => (
                       <button
                         key={ov.id}
                         type="button"
                         onClick={() => addOverlayToTimeline(ov.id, ov.label)}
-                        className="p-2.5 rounded-lg bg-[#0B0D11] border border-[#222734] hover:border-emerald-500 text-xs text-slate-200 text-left"
+                        className="p-2 rounded-lg bg-[#0B0D11] border border-[#222734] hover:border-emerald-500 text-left"
                       >
-                        + {ov.label}
+                        <div className="text-[11px] font-medium text-slate-200 truncate">+ {ov.label}</div>
+                        <div className="text-[9px] text-slate-500 uppercase">{ov.tag}</div>
                       </button>
                     ))}
                   </div>
@@ -1052,6 +1664,26 @@ export const ProTimelineEditor: React.FC<ProTimelineEditorProps> = ({
             isPlaying={isPlaying}
             onTimeChange={onTimeChange}
             onPlayingChange={onPlayingChange}
+            selectedClip={selectedClip}
+            onMoveSelectedOverlay={(nx, ny) => {
+              if (!selectedClip) return;
+              if (selectedClip.type === 'text' && selectedClip.textConfig) {
+                updateSelectedClip((c) => ({
+                  ...c,
+                  textConfig: c.textConfig ? { ...c.textConfig, x: nx, y: ny } : c.textConfig,
+                }));
+              } else if (selectedClip.type === 'overlay' && selectedClip.stickerEmoji) {
+                updateSelectedClip((c) => ({
+                  ...c,
+                  transform: { ...c.transform, x: nx - 50, y: ny - 50 },
+                }));
+              } else if (selectedClip.type === 'image' || selectedClip.type === 'video') {
+                updateSelectedClip((c) => ({
+                  ...c,
+                  effects: { ...c.effects, subjectFocusX: nx, subjectFocusY: ny },
+                }));
+              }
+            }}
             onAspectChange={(aspect: AspectRatio) =>
               onUpdateProject((prev) => ({
                 ...prev,
@@ -1250,21 +1882,87 @@ export const ProTimelineEditor: React.FC<ProTimelineEditorProps> = ({
                           }
                           className="w-full bg-[#0B0D11] border border-[#252B3B] rounded-lg px-2.5 py-1.5 text-white"
                         >
-                          <option value="ken_burns_in">Ken Burns In</option>
-                          <option value="ken_burns_out">Ken Burns Out</option>
-                          <option value="pan_left">Pan Left</option>
-                          <option value="pan_right">Pan Right</option>
-                          <option value="tilt_up">Tilt Up</option>
-                          <option value="orbit_3d">3D Orbit</option>
-                          <option value="pulse_beat">Pulse Beat</option>
-                          <option value="static">Static</option>
+                          {MOTION_CATALOG.map((m) => (
+                            <option key={m.id} value={m.id}>
+                              {m.label}
+                            </option>
+                          ))}
                         </select>
                       </div>
 
-                      <div className="pt-2 border-t border-[#222734]">
-                        <div className="text-[11px] font-medium text-emerald-400 mb-1.5">
-                          Smart Reframe Focus (9:16 / 1:1)
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <label className="block text-slate-400 mb-1">Blend Mode</label>
+                          <select
+                            value={selectedClip.blendMode || 'source-over'}
+                            onChange={(e) =>
+                              updateSelectedClip((c) => ({
+                                ...c,
+                                blendMode: e.target.value as BlendMode,
+                              }))
+                            }
+                            className="w-full bg-[#0B0D11] border border-[#252B3B] rounded-lg px-2 py-1.5 text-white"
+                          >
+                            <option value="source-over">Normal</option>
+                            <option value="screen">Screen</option>
+                            <option value="overlay">Overlay</option>
+                            <option value="multiply">Multiply</option>
+                            <option value="lighten">Lighten</option>
+                          </select>
                         </div>
+                        <div>
+                          <label className="block text-slate-400 mb-1">Shape Mask</label>
+                          <select
+                            value={selectedClip.maskShape || 'none'}
+                            onChange={(e) =>
+                              updateSelectedClip((c) => ({
+                                ...c,
+                                maskShape: e.target.value as MaskShape,
+                              }))
+                            }
+                            className="w-full bg-[#0B0D11] border border-[#252B3B] rounded-lg px-2 py-1.5 text-white"
+                          >
+                            <option value="none">None</option>
+                            <option value="rounded">Rounded</option>
+                            <option value="circle">Circle</option>
+                            <option value="diamond">Diamond</option>
+                            <option value="heart">Heart</option>
+                            <option value="split_horizontal">Cinema Split</option>
+                          </select>
+                        </div>
+                      </div>
+
+                      <label className="flex items-center justify-between gap-2 text-slate-300 cursor-pointer">
+                        <span>Blurred Backdrop Fill</span>
+                        <input
+                          type="checkbox"
+                          checked={Boolean(selectedClip.blurredBgFill)}
+                          onChange={(e) =>
+                            updateSelectedClip((c) => ({ ...c, blurredBgFill: e.target.checked }))
+                          }
+                          className="accent-emerald-500"
+                        />
+                      </label>
+
+                      <div className="pt-2 border-t border-[#222734]">
+                        <div className="flex items-center justify-between gap-2 mb-1.5">
+                          <span className="text-[11px] font-medium text-emerald-400">
+                            Smart Reframe Focus (9:16 / 1:1)
+                          </span>
+                          {(selectedClip.type === 'image' || selectedClip.type === 'video') && (
+                            <button
+                              type="button"
+                              onClick={handleAutoDetectSubjectFocus}
+                              className="px-2 py-0.5 rounded bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 text-[10px] font-semibold flex items-center gap-1 whitespace-nowrap shrink-0"
+                            >
+                              <Focus className="w-3 h-3" />
+                              <span>{t.editorAutoFocus ?? 'Auto Focus'}</span>
+                            </button>
+                          )}
+                        </div>
+                        {autoFocusNote && (
+                          <div className="text-[10px] text-emerald-300/90 mb-1.5">{autoFocusNote}</div>
+                        )}
                         <div className="grid grid-cols-2 gap-2">
                           <div>
                             <div className="flex justify-between text-[11px] text-slate-400">
@@ -1929,7 +2627,25 @@ export const ProTimelineEditor: React.FC<ProTimelineEditorProps> = ({
         )}
       </div>
 
+      {/* Dockable Audio Mixer & Color Scopes Palette */}
+      {showMixerPalette && (
+        <EditorAudioMixerPalette
+          project={project}
+          mediaMap={mediaMap}
+          currentTime={currentTime}
+          selectedClip={selectedClip}
+          activeTab={mixerTab}
+          onChangeTab={setMixerTab}
+          onToggleTrackProp={toggleTrackProp}
+          onUpdateSelectedClip={updateSelectedClip}
+          onSelectClip={(id) => selectSingleClip(id)}
+          onResetGrading={handleResetClipGrading}
+          onClose={() => setShowMixerPalette(false)}
+        />
+      )}
+
       {/* Bottom Panel: Multi-Track NLE Timeline */}
+      {showTimelinePanel && (
       <div className="bg-[#13161D] border border-[#222734] rounded-xl overflow-hidden flex flex-col">
         {/* Timeline Header Bar */}
         <div className="px-3.5 py-2 bg-[#0E1117] border-b border-[#222734] flex items-center justify-between gap-4">
@@ -1977,6 +2693,24 @@ export const ProTimelineEditor: React.FC<ProTimelineEditorProps> = ({
           )}
 
           <div className="flex items-center gap-1.5">
+            {(project.markers?.length || 0) > 0 && (
+              <button
+                type="button"
+                onClick={handleExportChapters}
+                title="Download YouTube Chapters .txt"
+                className="px-2 py-1 rounded text-[11px] font-medium bg-amber-500/15 text-amber-300 border border-amber-500/35 hover:bg-amber-500/25"
+              >
+                Chapters ({project.markers?.length})
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={handleFitTimeline}
+              title="Fit timeline to view (Shift+Z)"
+              className="p-1.5 text-slate-400 hover:text-white rounded hover:bg-[#1E2430]"
+            >
+              <Maximize2 className="w-3.5 h-3.5" />
+            </button>
             <button
               type="button"
               onClick={() => setSnapEnabled((v) => !v)}
@@ -2019,7 +2753,7 @@ export const ProTimelineEditor: React.FC<ProTimelineEditorProps> = ({
         </div>
 
         {/* Tracks + Clips Grid */}
-        <div className="flex overflow-x-auto">
+        <div ref={timelineScrollRef} className="flex overflow-x-auto">
           {/* Sticky Track Headers */}
           <div className="w-44 sm:w-52 shrink-0 bg-[#101319] border-r border-[#222734] z-10 sticky left-0">
             <div className="h-7 border-b border-[#222734] px-2.5 flex items-center justify-between text-[11px] text-slate-500">
@@ -2125,13 +2859,64 @@ export const ProTimelineEditor: React.FC<ProTimelineEditorProps> = ({
                   {sec % 2 === 0 ? `${sec}s` : ''}
                 </div>
               ))}
+              {/* Beat Markers from active music BPM analysis */}
+              {beatMarkersSec.map((bt, bi) => (
+                <div
+                  key={`beat_${bi}`}
+                  title={`Beat ${bi + 1} · ${bt.toFixed(2)}s`}
+                  style={{ left: bt * pxPerSec }}
+                  className="absolute bottom-0 h-2.5 w-[2px] bg-amber-400/80 pointer-events-none"
+                />
+              ))}
+              {/* User Chapter Markers */}
+              {(project.markers || []).map((mk) => (
+                <button
+                  key={mk.id}
+                  type="button"
+                  title={`${mk.label} (${formatTimecode(mk.timeSec)}) — click to seek`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onTimeChange(mk.timeSec);
+                  }}
+                  style={{ left: mk.timeSec * pxPerSec }}
+                  className="absolute top-0.5 -translate-x-1/2 px-1 py-0.5 rounded bg-amber-500 text-slate-950 text-[9px] font-bold shadow flex items-center gap-0.5 z-30"
+                >
+                  <Flag className="w-2.5 h-2.5" />
+                  <span className="max-w-[54px] truncate">{mk.label}</span>
+                </button>
+              ))}
             </div>
 
             {/* Track Lanes */}
             {project.tracks.map((tr) => {
               const laneClips = project.clips.filter((c) => c.trackId === tr.id);
               return (
-                <div key={tr.id} className="h-14 border-b border-[#1A1F2A] relative">
+                <div
+                  key={tr.id}
+                  onDragOver={(e) => {
+                    if (tr.locked) return;
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = 'copy';
+                    if (dragOverTrackId !== tr.id) setDragOverTrackId(tr.id);
+                  }}
+                  onDragLeave={() => {
+                    if (dragOverTrackId === tr.id) setDragOverTrackId(null);
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setDragOverTrackId(null);
+                    if (tr.locked) return;
+                    const mediaId = e.dataTransfer.getData('application/vm-media-id');
+                    const media = mediaId ? mediaMap.get(mediaId) : undefined;
+                    if (!media) return;
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    const dropSec = Math.max(0, (e.clientX - rect.left) / pxPerSec);
+                    addMediaClipToTimeline(media, tr.id, dropSec);
+                  }}
+                  className={`h-14 border-b border-[#1A1F2A] relative transition-colors ${
+                    dragOverTrackId === tr.id ? 'bg-emerald-500/10' : ''
+                  }`}
+                >
                   {laneClips.map((clip) => {
                     const isSelected = clip.id === selectedClipId || selectedClipIds.includes(clip.id);
                     const leftPx = clip.startSec * pxPerSec;
@@ -2167,6 +2952,20 @@ export const ProTimelineEditor: React.FC<ProTimelineEditorProps> = ({
                         onPointerDown={(e) => {
                           if (tr.locked) return;
                           e.stopPropagation();
+                          if (razorMode) {
+                            const rect = e.currentTarget.getBoundingClientRect();
+                            const relSec = Math.max(0, (e.clientX - rect.left) / pxPerSec);
+                            const splitAt = Number((clip.startSec + relSec).toFixed(2));
+                            let newId: string | null = null;
+                            onUpdateProject((prev) => {
+                              const res = splitClipAtTime(prev.clips, clip.id, splitAt);
+                              newId = res.newClipId;
+                              if (!newId) return prev;
+                              return { ...prev, clips: res.clips, updatedAt: Date.now() };
+                            });
+                            if (newId) selectSingleClip(newId);
+                            return;
+                          }
                           toggleClipSelection(clip.id, e.shiftKey);
                           if (clip.type === 'text') setRightTab('text');
                           else if (clip.type === 'audio') setRightTab('audio');
@@ -2175,6 +2974,7 @@ export const ProTimelineEditor: React.FC<ProTimelineEditorProps> = ({
                             clipId: clip.id,
                             trackId: tr.id,
                             startClientX: e.clientX,
+                            startClientY: e.clientY,
                             origStartSec: clip.startSec,
                             origDurationSec: clip.durationSec,
                             origTrimStartSec: clip.trimStartSec,
@@ -2183,7 +2983,11 @@ export const ProTimelineEditor: React.FC<ProTimelineEditorProps> = ({
                         }}
                         style={{ left: leftPx, width: widthPx }}
                         className={`group absolute top-1.5 bottom-1.5 rounded-md border px-2 flex items-center gap-1.5 overflow-hidden text-left select-none ${
-                          tr.locked ? 'cursor-not-allowed opacity-70' : 'cursor-grab active:cursor-grabbing'
+                          tr.locked
+                            ? 'cursor-not-allowed opacity-70'
+                            : razorMode
+                            ? 'cursor-crosshair'
+                            : 'cursor-grab active:cursor-grabbing'
                         } ${colorClass} ${
                           isSelected ? 'ring-2 ring-emerald-400 z-10' : 'hover:brightness-110'
                         }`}
@@ -2199,6 +3003,7 @@ export const ProTimelineEditor: React.FC<ProTimelineEditorProps> = ({
                                 clipId: clip.id,
                                 trackId: tr.id,
                                 startClientX: e.clientX,
+                                startClientY: e.clientY,
                                 origStartSec: clip.startSec,
                                 origDurationSec: clip.durationSec,
                                 origTrimStartSec: clip.trimStartSec,
@@ -2235,6 +3040,26 @@ export const ProTimelineEditor: React.FC<ProTimelineEditorProps> = ({
                           {clip.label}
                         </span>
 
+                        {clip.linkedGroupId && (
+                          <Link2 className="w-3 h-3 text-sky-300 shrink-0 relative z-10" aria-label="Linked Clip" />
+                        )}
+                        {clip.type === 'audio' && (clip.fadeInSec > 0 || clip.fadeOutSec > 0) && (
+                          <>
+                            {clip.fadeInSec > 0 && (
+                              <div
+                                style={{ width: Math.min(widthPx * 0.45, clip.fadeInSec * pxPerSec) }}
+                                className="absolute left-0 top-0 bottom-0 bg-gradient-to-r from-black/55 to-transparent pointer-events-none z-10"
+                              />
+                            )}
+                            {clip.fadeOutSec > 0 && (
+                              <div
+                                style={{ width: Math.min(widthPx * 0.45, clip.fadeOutSec * pxPerSec) }}
+                                className="absolute right-0 top-0 bottom-0 bg-gradient-to-l from-black/55 to-transparent pointer-events-none z-10"
+                              />
+                            )}
+                          </>
+                        )}
+
                         {/* Right Edge Trim Handle */}
                         {!tr.locked && (
                           <div
@@ -2246,6 +3071,7 @@ export const ProTimelineEditor: React.FC<ProTimelineEditorProps> = ({
                                 clipId: clip.id,
                                 trackId: tr.id,
                                 startClientX: e.clientX,
+                                startClientY: e.clientY,
                                 origStartSec: clip.startSec,
                                 origDurationSec: clip.durationSec,
                                 origTrimStartSec: clip.trimStartSec,
@@ -2273,6 +3099,107 @@ export const ProTimelineEditor: React.FC<ProTimelineEditorProps> = ({
           </div>
         </div>
       </div>
+      )}
+
+      {/* Universal Bottom Status Bar */}
+      <EditorStatusBar
+        razorMode={razorMode}
+        snapEnabled={snapEnabled}
+        selectedClip={selectedClip}
+        selectedCount={selectedClipIds.length}
+        width={sequenceDims.width}
+        height={sequenceDims.height}
+        fps={project.fps}
+        trackCount={project.tracks.length}
+        clipCount={project.clips.length}
+        currentTime={currentTime}
+        durationSec={project.durationSec}
+        pxPerSec={pxPerSec}
+        ffmpegAvailable={ffmpegAvailable}
+        webgl2Available={webgl2Available}
+        webcodecsAvailable={webcodecsAvailable}
+        lang={lang}
+        onFitTimeline={handleFitTimeline}
+      />
+
+      {/* Keyboard Shortcuts Cheat-Sheet Modal */}
+      {showShortcutsModal && (
+        <div
+          className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4"
+          onClick={() => setShowShortcutsModal(false)}
+        >
+          <div
+            className="w-full max-w-md bg-[#13161D] border border-[#252B3B] rounded-2xl p-5 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between mb-4">
+              <h3 className="text-sm font-bold text-white">Keyboard Shortcuts</h3>
+              <button
+                type="button"
+                onClick={() => setShowShortcutsModal(false)}
+                className="p-1 text-slate-400 hover:text-white rounded"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-2.5 text-xs">
+              {[
+                ['Space', 'Play / Pause'],
+                ['V / C', 'Select / Razor tool'],
+                ['J / K / L', 'Step -2s / Stop / +2s'],
+                ['S', 'Split clip at playhead'],
+                ['M / N', 'Add marker / Toggle snap'],
+                ['Del / Backspace', 'Delete clip (+linked)'],
+                ['Ctrl / Cmd + Z', 'Undo'],
+                ['Ctrl / Cmd + Shift + Z', 'Redo'],
+                ['Ctrl / Cmd + C / V', 'Copy / Paste clip'],
+                ['Ctrl / Cmd + A', 'Select all clips'],
+                ['Ctrl / Cmd + I / E', 'Import media / Export'],
+                ['Shift + Z', 'Fit timeline to view'],
+                ['?', 'Toggle this modal'],
+              ].map(([key, desc]) => (
+                <div key={key} className="bg-[#0B0D11] border border-[#1E2430] rounded-lg p-2">
+                  <div className="font-mono-tabular text-[11px] font-semibold text-emerald-400">{key}</div>
+                  <div className="text-[11px] text-slate-400 mt-0.5">{desc}</div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* About VIDEO MASTER Modal */}
+      {showAboutModal && (
+        <div
+          className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4"
+          onClick={() => setShowAboutModal(false)}
+        >
+          <div
+            className="w-full max-w-sm bg-[#13161D] border border-[#252B3B] rounded-2xl p-5 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between mb-3">
+              <h3 className="text-sm font-bold text-white">VIDEO MASTER</h3>
+              <button
+                type="button"
+                onClick={() => setShowAboutModal(false)}
+                className="p-1 text-slate-400 hover:text-white rounded"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-300 leading-relaxed">
+              Create Videos. Instantly. Professionally. Multi-track non-linear video studio with
+              WebGL2 GPU transitions, real-time audio mixer, templates, and MP4 export.
+            </p>
+            <div className="mt-4 pt-3 border-t border-[#222734] text-[11px] text-slate-400 flex flex-col gap-1 font-mono-tabular">
+              <div>Version: 1.0</div>
+              <div>Developer: Mosaddaq</div>
+              <div>Engines: {ffmpegAvailable ? 'FFmpeg' : 'Browser'} · {webgl2Available ? 'WebGL2' : 'Canvas2D'} · {webcodecsAvailable ? 'WebCodecs' : 'MediaRecorder'}</div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

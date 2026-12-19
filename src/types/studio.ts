@@ -29,7 +29,15 @@ export type TransitionType =
   | 'wipe_right'
   | 'glitch'
   | 'film_burn'
-  | 'split_reveal';
+  | 'split_reveal'
+  | 'whip_pan'
+  | 'flash_white'
+  | 'spin_zoom'
+  | 'rgb_split'
+  | 'luma_fade'
+  | 'curtain_open'
+  | 'ripple_wave'
+  | 'pixel_dissolve';
 
 export type MotionPreset =
   | 'ken_burns_in'
@@ -39,7 +47,12 @@ export type MotionPreset =
   | 'tilt_up'
   | 'orbit_3d'
   | 'pulse_beat'
-  | 'static';
+  | 'static'
+  | 'shake_bass'
+  | 'zoom_bounce'
+  | 'tilt_swing'
+  | 'flash_zoom'
+  | 'drift_diagonal';
 
 export type TextAnimation =
   | 'fade_up'
@@ -60,7 +73,34 @@ export type OverlayKind =
   | 'bokeh'
   | 'scanlines'
   | 'vignette_frame'
-  | 'neon_border';
+  | 'neon_border'
+  | 'confetti'
+  | 'snow'
+  | 'rain_streaks'
+  | 'golden_dust'
+  | 'prism_flare'
+  | 'vhs_tape'
+  | 'camera_shake'
+  | 'rgb_pulse'
+  | 'spotlight'
+  | 'ember_sparks';
+
+export type BlendMode = 'source-over' | 'screen' | 'multiply' | 'overlay' | 'lighten';
+
+export type MaskShape =
+  | 'none'
+  | 'circle'
+  | 'rounded'
+  | 'heart'
+  | 'diamond'
+  | 'split_horizontal';
+
+export interface ProjectMarker {
+  id: string;
+  timeSec: number;
+  label: string;
+  color?: string;
+}
 
 export type ColorPresetName =
   | 'natural'
@@ -149,6 +189,9 @@ export interface VideoTemplate {
   colorPreset: ColorPresetName;
   overlayEffect: OverlayKind;
   layoutMode: LayoutMode;
+  blendMode?: BlendMode;
+  maskShape?: MaskShape;
+  blurredBgFill?: boolean;
   accentColor: string;
   bgColor: string;
   fontFamily: string;
@@ -217,6 +260,11 @@ export interface TimelineClip {
   };
   flipH: boolean;
   flipV: boolean;
+  blendMode?: BlendMode;
+  maskShape?: MaskShape;
+  blurredBgFill?: boolean;
+  linkedGroupId?: string;
+  freezeFrameUrl?: string;
   crop: {
     top: number;
     right: number;
@@ -283,7 +331,12 @@ export interface ProjectData {
   tracks: TimelineTrack[];
   clips: TimelineClip[];
   mediaIds: string[];
+  markers?: ProjectMarker[];
   autoConfig: AutoStudioConfig;
+  cloudMediaLinks?: Record<
+    string,
+    { url: string; name: string; type: 'image' | 'video' | 'audio'; mimeType: string }
+  >;
   createdAt: number;
   updatedAt: number;
   thumbnailDataUrl?: string;

@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { TEMPLATE_LIBRARY } from '../src/data/templates';
+import {
+  MOTION_CATALOG,
+  OVERLAY_FX_CATALOG,
+  TEMPLATE_LIBRARY,
+  TRANSITION_CATALOG,
+} from '../src/data/templates';
 import {
   buildAutoTimelineFromTemplate,
   createDefaultAutoConfig,
@@ -15,11 +20,21 @@ import { formatSRTTime, formatVTTTime, generateSRT, generateVTT } from '../src/e
 import { applyChromaAndLutToImageData, computeDuckingIntervals, parseCubeLUT } from '../src/engine/lut';
 import {
   computeAutoReframeOffset,
+  computeExportETA,
   evaluateEasing,
   evaluateSpeedCurve,
+  expandLinkedClipIds,
+  formatYouTubeChapters,
   getEQPresetGains,
   interpolateKeyframes,
+  moveClipsWithLinkedGroup,
+  rippleDeleteClips,
 } from '../src/engine/timelineMath';
+import {
+  detectSubjectFocusFromPixels,
+  sampleBorderBackgroundColorFromPixels,
+} from '../src/engine/smartVision';
+import { LRUMediaCache } from '../src/engine/frameCache';
 import { TRANSLATIONS } from '../src/i18n/translations';
 import { MediaItem, TimelineClip } from '../src/types/studio';
 
@@ -273,4 +288,142 @@ test('TRANSLATIONS.en and TRANSLATIONS.bn have identical keys and non-empty stri
     assert.ok(TRANSLATIONS.bn[k].trim().length > 0, `bn.${key} must not be empty`);
   }
 });
+
+test('sampleBorderBackgroundColorFromPixels averages outer frame border RGB accurately', () => {
+  const w = 6;
+  const h = 6;
+  const data = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const idx = (y * w + x) * 4;
+      const isBorder = x === 0 || y === 0 || x === w - 1 || y === h - 1;
+      data[idx] = isBorder ? 0 : 255;
+      data[idx + 1] = isBorder ? 128 : 20;
+      data[idx + 2] = isBorder ? 255 : 20;
+      data[idx + 3] = 255;
+    }
+  }
+  const rgb = sampleBorderBackgroundColorFromPixels(data, w, h);
+  assert.ok(Math.abs(rgb.r - 0) < 0.02);
+  assert.ok(Math.abs(rgb.g - 128 / 255) < 0.02);
+  assert.ok(Math.abs(rgb.b - 1) < 0.02);
+});
+
+test('detectSubjectFocusFromPixels tracks off-center skin/edge subject coordinates', () => {
+  const w = 24;
+  const h = 24;
+  const data = new Uint8ClampedArray(w * h * 4);
+  // Flat dark background
+  for (let i = 0; i < w * h; i++) {
+    data[i * 4] = 18;
+    data[i * 4 + 1] = 20;
+    data[i * 4 + 2] = 26;
+    data[i * 4 + 3] = 255;
+  }
+  // Place bright skin-tone subject patch on the right half (x: 15..20, y: 6..12)
+  for (let y = 6; y <= 12; y++) {
+    for (let x = 15; x <= 20; x++) {
+      const idx = (y * w + x) * 4;
+      data[idx] = 215;
+      data[idx + 1] = 165;
+      data[idx + 2] = 132;
+    }
+  }
+  const focus = detectSubjectFocusFromPixels(data, w, h);
+  assert.equal(focus.method, 'saliency-skin');
+  assert.ok(focus.focusX > 60, `expected right-shifted focusX, got ${focus.focusX}`);
+  assert.ok(focus.focusY >= 25 && focus.focusY <= 60);
+});
+
+test('LRUMediaCache evicts least-recently-used entries and calls onEvict', () => {
+  const evicted: string[] = [];
+  const cache = new LRUMediaCache<number>(2, (k) => evicted.push(k));
+  cache.set('a', 1);
+  cache.set('b', 2);
+  assert.equal(cache.get('a'), 1); // refreshes 'a', so 'b' becomes oldest
+  cache.set('c', 3); // should evict 'b'
+  assert.deepEqual(evicted, ['b']);
+  assert.equal(cache.has('b'), false);
+  assert.equal(cache.get('a'), 1);
+  assert.equal(cache.get('c'), 3);
+});
+
+test('rippleDeleteClips removes target clip and closes gap only on affected track', () => {
+  const tpl = TEMPLATE_LIBRARY[0];
+  const cfg = createDefaultAutoConfig(tpl);
+  const project = buildAutoTimelineFromTemplate(tpl, cfg, makeMockPhotos(3));
+  const visuals = project.clips
+    .filter((c) => c.trackId === 'track_video_main')
+    .sort((a, b) => a.startSec - b.startSec);
+  const musicBefore = project.clips.find((c) => c.trackId === 'track_audio_music')!;
+  assert.equal(visuals.length, 3);
+
+  const after = rippleDeleteClips(project.clips, [visuals[1].id]);
+  const visualsAfter = after
+    .filter((c) => c.trackId === 'track_video_main')
+    .sort((a, b) => a.startSec - b.startSec);
+  const musicAfter = after.find((c) => c.trackId === 'track_audio_music')!;
+
+  assert.equal(visualsAfter.length, 2);
+  assert.equal(
+    visualsAfter[1].startSec,
+    Number((visualsAfter[0].startSec + visualsAfter[0].durationSec).toFixed(2))
+  );
+  assert.equal(musicAfter.startSec, musicBefore.startSec);
+});
+
+test('TEMPLATE_LIBRARY covers all 16 transitions, all 17 non-none FX, and all 13 motions with distinct combos', () => {
+  const usedTrans = new Set(TEMPLATE_LIBRARY.map((t) => t.transition));
+  const usedFx = new Set(TEMPLATE_LIBRARY.map((t) => t.overlayEffect));
+  const usedMotions = new Set(TEMPLATE_LIBRARY.map((t) => t.motionPreset));
+
+  assert.equal(usedTrans.size, TRANSITION_CATALOG.length);
+  assert.equal(usedFx.size, OVERLAY_FX_CATALOG.filter((o) => o.id !== 'none').length);
+  assert.equal(usedMotions.size, MOTION_CATALOG.length);
+
+  for (let i = 1; i < TEMPLATE_LIBRARY.length; i++) {
+    const prev = TEMPLATE_LIBRARY[i - 1];
+    const curr = TEMPLATE_LIBRARY[i];
+    const prevKey = `${prev.transition}|${prev.overlayEffect}|${prev.motionPreset}|${prev.colorPreset}|${prev.maskShape}`;
+    const currKey = `${curr.transition}|${curr.overlayEffect}|${curr.motionPreset}|${curr.colorPreset}|${curr.maskShape}`;
+    assert.notEqual(prevKey, currKey, `adjacent templates ${prev.name} and ${curr.name} must differ`);
+  }
+});
+
+test('moveClipsWithLinkedGroup and expandLinkedClipIds keep linked video+audio in sync', () => {
+  const tpl = TEMPLATE_LIBRARY[0];
+  const cfg = createDefaultAutoConfig(tpl);
+  const project = buildAutoTimelineFromTemplate(tpl, cfg, makeMockPhotos(1));
+  const videoClip = project.clips.find((c) => c.trackId === 'track_video_main')!;
+  const audioClip = project.clips.find((c) => c.trackId === 'track_audio_music')!;
+
+  const linkedClips: TimelineClip[] = [
+    { ...videoClip, startSec: 2, linkedGroupId: 'grp_1' },
+    { ...audioClip, startSec: 2, linkedGroupId: 'grp_1' },
+  ];
+
+  const moved = moveClipsWithLinkedGroup(linkedClips, videoClip.id, 5, 'track_video_main');
+  assert.equal(moved.find((c) => c.id === videoClip.id)?.startSec, 5);
+  assert.equal(moved.find((c) => c.id === audioClip.id)?.startSec, 5);
+
+  const expanded = expandLinkedClipIds(linkedClips, [videoClip.id]);
+  assert.equal(expanded.length, 2);
+});
+
+test('formatYouTubeChapters formats sorted timestamps cleanly including hours', () => {
+  const out = formatYouTubeChapters([
+    { timeSec: 65, label: 'Main Feature' },
+    { timeSec: 0, label: 'Intro' },
+    { timeSec: 3665, label: 'Bonus Hour' },
+  ]);
+  assert.equal(out, '0:00 Intro\n1:05 Main Feature\n1:01:05 Bonus Hour');
+});
+
+test('computeExportETA formats remaining duration in seconds and minutes', () => {
+  assert.equal(computeExportETA(0, 1000), '');
+  assert.equal(computeExportETA(100, 10000), '');
+  assert.equal(computeExportETA(50, 10000), '10s');
+  assert.equal(computeExportETA(20, 20000), '1m 20s');
+});
+
 

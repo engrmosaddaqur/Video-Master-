@@ -665,19 +665,139 @@ app.post(
   }
 );
 
+// Lightweight 480p H.264 proxy transcoding endpoint for large user video clips
+app.post(
+  '/api/media/proxy',
+  express.raw({ type: ['video/*', 'application/octet-stream'], limit: '120mb' }),
+  async (req, res) => {
+    if (!hasFfmpeg) {
+      res.status(503).json({ error: 'FFmpeg is not available on the server.' });
+      return;
+    }
+    const body = req.body as Buffer;
+    if (!Buffer.isBuffer(body) || body.length === 0) {
+      res.status(400).json({ error: 'Empty video payload.' });
+      return;
+    }
+    const rawExtHeader = String(req.headers['x-file-ext'] || 'mp4').toLowerCase().replace(/[^a-z0-9]/g, '');
+    const safeExt = ['mp4', 'mov', 'webm', 'mkv', 'avi', 'm4v'].includes(rawExtHeader) ? rawExtHeader : 'mp4';
+    const id = crypto.randomUUID();
+    const tmpDir = os.tmpdir();
+    const inPath = path.join(tmpDir, `vm_proxy_in_${id}.${safeExt}`);
+    const outPath = path.join(tmpDir, `vm_proxy_out_${id}.mp4`);
+
+    const cleanup = () => {
+      fs.promises.unlink(inPath).catch(() => {});
+      fs.promises.unlink(outPath).catch(() => {});
+    };
+
+    try {
+      await fs.promises.writeFile(inPath, body);
+      await execFileAsync('ffmpeg', [
+        '-y',
+        '-i',
+        inPath,
+        '-vf',
+        'scale=-2:480',
+        '-c:v',
+        'libx264',
+        '-preset',
+        'veryfast',
+        '-crf',
+        '28',
+        '-c:a',
+        'aac',
+        '-b:a',
+        '96k',
+        '-movflags',
+        '+faststart',
+        outPath,
+      ]);
+
+      const stat = await fs.promises.stat(outPath);
+      res.setHeader('Content-Type', 'video/mp4');
+      res.setHeader('Content-Length', String(stat.size));
+      res.setHeader('Content-Disposition', 'inline; filename="proxy_480p.mp4"');
+      const stream = fs.createReadStream(outPath);
+      stream.on('close', cleanup);
+      stream.on('error', cleanup);
+      stream.pipe(res);
+    } catch (err: unknown) {
+      cleanup();
+      const message = err instanceof Error ? err.message : 'Proxy generation failed.';
+      if (!res.headersSent) {
+        res.status(500).json({ error: message });
+      }
+    }
+  }
+);
+
 async function startServer() {
   await checkFfmpeg();
   const httpServer = http.createServer(app);
 
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
+    const disableHmr =
+      process.env.DISABLE_HMR === 'true' ||
+      Boolean(process.env.K_SERVICE) ||
+      Boolean(process.env.APP_URL?.includes('.run.app'));
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
-        hmr: process.env.DISABLE_HMR === 'true' ? false : { server: httpServer },
+        hmr: disableHmr ? false : { server: httpServer },
       },
       appType: 'custom',
     });
+    if (disableHmr) {
+      app.get('/@vite/client', (_req, res) => {
+        res.status(200).set({ 'Content-Type': 'application/javascript; charset=utf-8' }).end(`
+const sheetsMap = new Map();
+export function updateStyle(id, content) {
+  let style = sheetsMap.get(id);
+  if (!style) {
+    style = document.createElement('style');
+    style.setAttribute('type', 'text/css');
+    style.setAttribute('data-vite-dev-id', id);
+    style.textContent = content;
+    document.head.appendChild(style);
+    sheetsMap.set(id, style);
+  } else {
+    style.textContent = content;
+  }
+}
+export function removeStyle(id) {
+  const style = sheetsMap.get(id);
+  if (style) {
+    style.remove();
+    sheetsMap.delete(id);
+  }
+}
+export function createHotContext() {
+  return {
+    data: {},
+    accept() {},
+    acceptExports() {},
+    dispose() {},
+    prune() {},
+    invalidate() {},
+    decline() {},
+    on() {},
+    off() {},
+    send() {},
+  };
+}
+export function injectQuery(url, queryToInject) {
+  if (url[0] !== '.' && url[0] !== '/') return url;
+  const pathname = url.replace(/[?#].*$/, '');
+  const search = url.includes('?') ? url.slice(url.indexOf('?')).replace(/#.*$/, '') : '';
+  const hash = url.includes('#') ? url.slice(url.indexOf('#')) : '';
+  return pathname + '?' + queryToInject + (search ? '&' + search.slice(1) : '') + hash;
+}
+export class ErrorOverlay extends HTMLElement {}
+`);
+      });
+    }
     app.use(vite.middlewares);
     app.use(async (req, res, next) => {
       if (req.path.startsWith('/api/')) {

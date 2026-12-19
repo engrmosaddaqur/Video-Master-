@@ -1,15 +1,19 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Camera,
+  Crosshair,
+  LayoutGrid,
   Maximize2,
   Pause,
   Play,
   Repeat,
   SkipBack,
   SkipForward,
+  SplitSquareHorizontal,
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { AspectRatio, MediaItem, ProjectData } from '../types/studio';
+import { AspectRatio, MediaItem, ProjectData, TimelineClip } from '../types/studio';
 import {
   getAspectDimensions,
   renderProjectFrame,
@@ -17,6 +21,8 @@ import {
 } from '../engine/compositor';
 import { getBuiltInAudioBuffer } from '../data/audioLibrary';
 import { connectAudioWithEQ } from '../engine/timelineMath';
+
+export type SafeZoneGuide = 'none' | 'social_9_16' | 'title_16_9';
 
 interface VideoPreviewCanvasProps {
   project: ProjectData;
@@ -26,6 +32,9 @@ interface VideoPreviewCanvasProps {
   onTimeChange: (t: number) => void;
   onPlayingChange: (playing: boolean) => void;
   onAspectChange?: (aspect: AspectRatio) => void;
+  selectedClip?: TimelineClip | null;
+  onMoveSelectedOverlay?: (nx: number, ny: number) => void;
+  onSnapshotFrame?: () => void;
   compact?: boolean;
 }
 
@@ -37,6 +46,14 @@ export function formatTimecode(sec: number): string {
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}.${tenths}`;
 }
 
+function formatHMS(sec: number): string {
+  const safe = Math.max(0, Math.floor(sec));
+  const hrs = Math.floor(safe / 3600);
+  const mins = Math.floor((safe % 3600) / 60);
+  const secs = safe % 60;
+  return `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
 export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
   project,
   mediaMap,
@@ -45,13 +62,22 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
   onTimeChange,
   onPlayingChange,
   onAspectChange,
+  selectedClip,
+  onMoveSelectedOverlay,
+  onSnapshotFrame,
   compact = false,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const stageRef = useRef<HTMLDivElement | null>(null);
   const [loop, setLoop] = useState(true);
   const [muted, setMuted] = useState(false);
   const [previewQuality, setPreviewQuality] = useState<'auto' | '720p' | '480p'>('720p');
+  const [safeZone, setSafeZone] = useState<SafeZoneGuide>('none');
+  const [isDraggingOverlay, setIsDraggingOverlay] = useState(false);
+  const [splitCompareEnabled, setSplitCompareEnabled] = useState(false);
+  const [splitCompareX, setSplitCompareX] = useState(50);
+  const [isDraggingSplit, setIsDraggingSplit] = useState(false);
 
   // Web Audio playback manager + live VU AnalyserNode for preview sync
   const audioCtxRef = useRef<AudioContext | null>(null);
@@ -223,7 +249,8 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
             project,
             mediaMap,
             t,
-            previewQuality === '480p'
+            previewQuality === '480p',
+            splitCompareEnabled ? splitCompareX : undefined
           );
         }
       }
@@ -246,7 +273,7 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
 
     rafId = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(rafId);
-  }, [project, mediaMap, isPlaying, loop, previewQuality, muted]);
+  }, [project, mediaMap, isPlaying, loop, previewQuality, muted, splitCompareEnabled, splitCompareX]);
 
   const dims = getAspectDimensions(
     project.aspectRatio,
@@ -267,12 +294,12 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
   return (
     <div
       ref={containerRef}
-      className="flex flex-col bg-[#0E1117] border border-[#222734] rounded-xl overflow-hidden select-none"
+      className="flex flex-col bg-[#0B1427] border border-[#1E3158] rounded-xl overflow-hidden select-none shadow-lg shadow-black/25"
     >
       {/* Top Preview Bar */}
-      <div className="flex items-center justify-between gap-3 px-3.5 py-2 bg-[#13161D] border-b border-[#222734]">
-        <div className="flex items-center gap-2 text-xs text-slate-400">
-          <span className="font-medium text-slate-200 truncate max-w-[180px]">{project.name}</span>
+      <div className="px-3 py-1.5 bg-[#0B1427] border-b border-[#1A2949] flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 text-[11px] text-slate-400 min-w-0">
+          <span className="font-medium text-slate-200 truncate max-w-[160px]">{project.name}</span>
           <span aria-hidden="true">·</span>
           <span className="font-mono-tabular">
             {dims.width}×{dims.height}
@@ -296,6 +323,18 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
           )}
 
           <select
+            aria-label="Safe Zone Guides"
+            value={safeZone}
+            onChange={(e) => setSafeZone(e.target.value as SafeZoneGuide)}
+            title="Social Safe-Zone Guides"
+            className="hidden sm:block bg-[#1A1E28] border border-[#2A3040] text-slate-300 text-xs rounded-md px-2 py-1 focus:outline-none focus:border-emerald-500"
+          >
+            <option value="none">Guides: Off</option>
+            <option value="social_9_16">Reels / TikTok Safe</option>
+            <option value="title_16_9">Title Safe 16:9</option>
+          </select>
+
+          <select
             aria-label="Preview Quality"
             value={previewQuality}
             onChange={(e) => setPreviewQuality(e.target.value as 'auto' | '720p' | '480p')}
@@ -304,6 +343,20 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
             <option value="720p">Preview HD</option>
             <option value="480p">Preview Fast</option>
           </select>
+
+          <button
+            type="button"
+            onClick={() => setSplitCompareEnabled((v) => !v)}
+            title="Before / After Grading Split"
+            className={`hidden sm:flex items-center gap-1 px-2 py-1 text-xs rounded-md border transition-colors ${
+              splitCompareEnabled
+                ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300'
+                : 'bg-[#1A1E28] border-[#2A3040] text-slate-300 hover:text-white'
+            }`}
+          >
+            <SplitSquareHorizontal className="w-3.5 h-3.5" />
+            <span>A/B</span>
+          </button>
 
           <button
             type="button"
@@ -318,47 +371,187 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
 
       {/* Canvas Viewport */}
       <div
-        className={`relative flex items-center justify-center bg-[#07090C] overflow-hidden ${
-          compact ? 'h-[260px] sm:h-[320px]' : 'h-[280px] sm:h-[360px] lg:h-[400px]'
+        className={`relative flex items-center justify-center bg-[#040812] overflow-hidden ${
+          compact ? 'h-[260px] sm:h-[310px] xl:h-[345px]' : 'h-[280px] sm:h-[360px] lg:h-[400px]'
         }`}
       >
-        <canvas
-          ref={canvasRef}
-          onClick={() => onPlayingChange(!isPlaying)}
-          className="max-w-full max-h-full object-contain cursor-pointer shadow-2xl"
-        />
+        <div ref={stageRef} className="relative inline-flex items-center justify-center max-w-full max-h-full">
+          <canvas
+            ref={canvasRef}
+            onClick={() => {
+              if (!isDraggingOverlay && !isDraggingSplit) onPlayingChange(!isPlaying);
+            }}
+            className="max-w-full max-h-full object-contain cursor-pointer shadow-2xl"
+          />
+
+          {/* Before/After Color Grading Split Handle */}
+          {splitCompareEnabled && (
+            <div
+              className="absolute inset-y-0 z-20 flex items-center justify-center"
+              style={{ left: `${splitCompareX}%`, transform: 'translateX(-50%)' }}
+            >
+              <div className="absolute -top-0.5 -translate-y-0 flex gap-2 pointer-events-none select-none">
+                <span className="px-1.5 py-0.5 rounded bg-black/70 text-[9px] font-semibold text-slate-300 -translate-x-10 whitespace-nowrap">
+                  ORIGINAL
+                </span>
+                <span className="px-1.5 py-0.5 rounded bg-emerald-500/80 text-[9px] font-semibold text-slate-950 translate-x-10 whitespace-nowrap">
+                  GRADED
+                </span>
+              </div>
+              <button
+                type="button"
+                aria-label="Drag Before After Split Divider"
+                title="Drag to compare original vs graded"
+                onClick={(e) => e.stopPropagation()}
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                  setIsDraggingSplit(true);
+                }}
+                onPointerMove={(e) => {
+                  if (!isDraggingSplit) return;
+                  e.stopPropagation();
+                  const canvas = canvasRef.current;
+                  if (!canvas) return;
+                  const rect = canvas.getBoundingClientRect();
+                  if (rect.width <= 0) return;
+                  const nextX = Math.max(5, Math.min(95, ((e.clientX - rect.left) / rect.width) * 100));
+                  setSplitCompareX(Math.round(nextX));
+                }}
+                onPointerUp={(e) => {
+                  e.stopPropagation();
+                  setIsDraggingSplit(false);
+                }}
+                className="relative w-6 h-12 rounded-full bg-white/95 border border-slate-900 shadow-lg flex items-center justify-center cursor-ew-resize"
+              >
+                <SplitSquareHorizontal className="w-3.5 h-3.5 text-slate-900" />
+              </button>
+            </div>
+          )}
+
+          {/* Social Safe-Zone Guides Overlay */}
+          {safeZone !== 'none' && (
+            <div className="pointer-events-none absolute inset-0">
+              {safeZone === 'social_9_16' ? (
+                <>
+                  {/* Top & Bottom UI chrome zones */}
+                  <div className="absolute inset-x-0 top-0 h-[12%] border-b border-dashed border-amber-400/70 bg-amber-400/5" />
+                  <div className="absolute inset-x-0 bottom-0 h-[22%] border-t border-dashed border-amber-400/70 bg-amber-400/5" />
+                  {/* Right action icons zone */}
+                  <div className="absolute right-0 top-[24%] bottom-[22%] w-[16%] border-l border-dashed border-rose-400/70 bg-rose-400/5" />
+                  <div className="absolute top-1.5 left-2 flex items-center gap-1 text-[10px] font-medium text-amber-300 drop-shadow">
+                    <LayoutGrid className="w-3 h-3" />
+                    <span>Reels / TikTok / Shorts Safe</span>
+                  </div>
+                </>
+              ) : (
+                <>
+                  {/* Broadcast Action Safe (90%) & Title Safe (80%) */}
+                  <div className="absolute inset-[5%] border border-dashed border-sky-400/60" />
+                  <div className="absolute inset-[10%] border border-dashed border-emerald-400/75" />
+                  <div className="absolute top-[11%] left-[11%] text-[10px] font-medium text-emerald-300 drop-shadow">
+                    Title Safe (80%)
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+
+          {/* Direct On-Canvas Drag Handle for Selected Text, Sticker, or Subject Focus */}
+          {(() => {
+            if (!onMoveSelectedOverlay || !selectedClip) return null;
+            const isText = selectedClip.type === 'text' && Boolean(selectedClip.textConfig);
+            const isSticker = selectedClip.type === 'overlay' && Boolean(selectedClip.stickerEmoji);
+            const isVisual = selectedClip.type === 'image' || selectedClip.type === 'video';
+            if (!isText && !isSticker && !isVisual) return null;
+
+            const handleX = isText
+              ? selectedClip.textConfig!.x
+              : isSticker
+              ? 50 + selectedClip.transform.x
+              : selectedClip.effects.subjectFocusX ?? 50;
+            const handleY = isText
+              ? selectedClip.textConfig!.y
+              : isSticker
+              ? 50 + selectedClip.transform.y
+              : selectedClip.effects.subjectFocusY ?? 45;
+            const label = isText
+              ? 'Drag Text'
+              : isSticker
+              ? 'Drag Sticker'
+              : 'Focus';
+
+            const updateFromPointer = (clientX: number, clientY: number) => {
+              const canvas = canvasRef.current;
+              if (!canvas) return;
+              const rect = canvas.getBoundingClientRect();
+              if (rect.width <= 0 || rect.height <= 0) return;
+              const nx = Math.max(0, Math.min(100, ((clientX - rect.left) / rect.width) * 100));
+              const ny = Math.max(0, Math.min(100, ((clientY - rect.top) / rect.height) * 100));
+              onMoveSelectedOverlay(Math.round(nx), Math.round(ny));
+            };
+
+            return (
+              <button
+                type="button"
+                aria-label={`${label} Handle`}
+                title={`Drag to reposition ${label.toLowerCase()}`}
+                onClick={(e) => e.stopPropagation()}
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                  setIsDraggingOverlay(true);
+                  updateFromPointer(e.clientX, e.clientY);
+                }}
+                onPointerMove={(e) => {
+                  if (!isDraggingOverlay) return;
+                  e.stopPropagation();
+                  updateFromPointer(e.clientX, e.clientY);
+                }}
+                onPointerUp={(e) => {
+                  e.stopPropagation();
+                  setIsDraggingOverlay(false);
+                }}
+                style={{ left: `${handleX}%`, top: `${handleY}%` }}
+                className="absolute -translate-x-1/2 -translate-y-1/2 w-7 h-7 rounded-full border-2 border-emerald-400 bg-slate-950/70 text-emerald-300 shadow-lg flex items-center justify-center cursor-grab active:cursor-grabbing hover:scale-110 transition-transform"
+              >
+                <Crosshair className="w-3.5 h-3.5" />
+                <span className="sr-only">{label}</span>
+              </button>
+            );
+          })()}
+        </div>
       </div>
 
-      {/* Scrubbing & Transport Controls */}
-      <div className="px-3.5 py-2.5 bg-[#13161D] border-t border-[#222734] flex flex-col gap-2">
-        <div className="flex items-center gap-3">
-          <span className="font-mono-tabular text-xs text-emerald-400 w-14">
-            {formatTimecode(currentTime)}
-          </span>
-          <input
-            type="range"
-            aria-label="Timeline Scrub"
-            min={0}
-            max={Math.max(1, project.durationSec)}
-            step={0.05}
-            value={Math.min(currentTime, project.durationSec)}
-            onChange={(e) => {
-              const next = Number(e.target.value);
-              timeRef.current = next;
-              onTimeChange(next);
-              if (isPlaying) {
-                startPreviewAudioFrom(next);
-              }
-            }}
-            className="flex-1 accent-emerald-500 h-1.5 bg-[#242A38] rounded-lg cursor-pointer"
-          />
-          <span className="font-mono-tabular text-xs text-slate-400 w-14 text-right">
-            {formatTimecode(project.durationSec)}
-          </span>
-        </div>
+      {/* Reference-Matched Scrubbing & Transport Controls */}
+      <div className="px-3 py-2 bg-[#0B1427] border-t border-[#1A2949] flex flex-col gap-1.5">
+        <input
+          type="range"
+          aria-label="Timeline Scrub"
+          min={0}
+          max={Math.max(1, project.durationSec)}
+          step={0.05}
+          value={Math.min(currentTime, project.durationSec)}
+          onChange={(e) => {
+            const next = Number(e.target.value);
+            timeRef.current = next;
+            onTimeChange(next);
+            if (isPlaying) {
+              startPreviewAudioFrom(next);
+            }
+          }}
+          className="w-full accent-[#1A7BFF] h-1.5 bg-[#1B2C4E] rounded-lg cursor-pointer"
+        />
 
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-1">
+        <div className="flex items-center justify-between gap-2 pt-0.5">
+          {/* Left: HH:MM:SS Timecode */}
+          <div className="font-mono-tabular text-[11px] shrink-0">
+            <span className="text-white font-medium">{formatHMS(currentTime)}</span>
+            <span className="text-slate-500"> / {formatHMS(project.durationSec)}</span>
+          </div>
+
+          {/* Center: Skip Back, Circular Blue Play, Skip Forward */}
+          <div className="flex items-center gap-1.5">
             <button
               type="button"
               onClick={() => {
@@ -366,18 +559,23 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
                 if (isPlaying) startPreviewAudioFrom(0);
               }}
               title="Jump to Start"
-              className="min-h-[36px] min-w-[36px] flex items-center justify-center text-slate-300 hover:text-white hover:bg-[#1E2430] rounded-lg transition-colors"
+              className="w-7 h-7 flex items-center justify-center text-slate-300 hover:text-white hover:bg-[#17284A] rounded-full transition-colors"
             >
-              <SkipBack className="w-4 h-4" />
+              <SkipBack className="w-3.5 h-3.5 fill-current" />
             </button>
 
             <button
               type="button"
               onClick={() => onPlayingChange(!isPlaying)}
-              className="min-h-[36px] px-4 flex items-center gap-2 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs rounded-lg transition-colors whitespace-nowrap shrink-0"
+              aria-label={isPlaying ? 'Pause' : 'Play'}
+              title={isPlaying ? 'Pause (Space)' : 'Play (Space)'}
+              className="w-9 h-9 rounded-full bg-gradient-to-b from-[#2A94FF] to-[#0B66FF] hover:brightness-110 shadow-lg shadow-blue-600/35 text-white flex items-center justify-center transition-all shrink-0"
             >
-              {isPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
-              <span>{isPlaying ? 'Pause' : 'Play'}</span>
+              {isPlaying ? (
+                <Pause className="w-4 h-4 fill-white" />
+              ) : (
+                <Play className="w-4 h-4 fill-white ml-0.5" />
+              )}
             </button>
 
             <button
@@ -387,23 +585,22 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
                 onTimeChange(next);
               }}
               title="Step Forward 1s"
-              className="min-h-[36px] min-w-[36px] flex items-center justify-center text-slate-300 hover:text-white hover:bg-[#1E2430] rounded-lg transition-colors"
+              className="w-7 h-7 flex items-center justify-center text-slate-300 hover:text-white hover:bg-[#17284A] rounded-full transition-colors"
             >
-              <SkipForward className="w-4 h-4" />
+              <SkipForward className="w-3.5 h-3.5 fill-current" />
             </button>
           </div>
 
-          <div className="flex items-center gap-2">
-            {/* Live Audio VU Meter */}
+          {/* Right: Mute, Loop, Snapshot, Fullscreen, Aspect */}
+          <div className="flex items-center gap-1 shrink-0">
             <div
               title="Live Audio Output Level"
-              className="hidden sm:flex items-center gap-1 px-2 py-1 rounded bg-[#0B0D11] border border-[#222734]"
+              className="hidden xl:flex items-center gap-1 pr-1"
             >
-              <span className="text-[10px] font-mono-tabular text-slate-500">VU</span>
-              <div className="w-16 h-1.5 bg-[#1D222E] rounded-full overflow-hidden">
+              <div className="w-10 h-1 bg-[#1A2A4A] rounded-full overflow-hidden">
                 <div
                   className={`h-full transition-all duration-75 ${
-                    vuLevel > 0.85 ? 'bg-rose-500' : vuLevel > 0.6 ? 'bg-amber-400' : 'bg-emerald-500'
+                    vuLevel > 0.85 ? 'bg-rose-500' : vuLevel > 0.6 ? 'bg-amber-400' : 'bg-emerald-400'
                   }`}
                   style={{ width: `${Math.round(vuLevel * 100)}%` }}
                 />
@@ -412,26 +609,58 @@ export const VideoPreviewCanvas: React.FC<VideoPreviewCanvasProps> = ({
 
             <button
               type="button"
-              onClick={() => setLoop((v) => !v)}
-              title="Toggle Loop Playback"
-              className={`min-h-[36px] px-2.5 flex items-center gap-1.5 rounded-lg text-xs font-medium transition-colors ${
-                loop
-                  ? 'bg-[#202736] text-emerald-400 border border-emerald-500/30'
-                  : 'text-slate-400 hover:text-white hover:bg-[#1E2430]'
-              }`}
+              onClick={() => setMuted((v) => !v)}
+              title={muted ? 'Unmute Preview' : 'Mute Preview'}
+              className="w-7 h-7 flex items-center justify-center text-slate-300 hover:text-white hover:bg-[#17284A] rounded transition-colors"
             >
-              <Repeat className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Loop</span>
+              {muted ? <VolumeX className="w-3.5 h-3.5 text-rose-400" /> : <Volume2 className="w-3.5 h-3.5" />}
             </button>
 
             <button
               type="button"
-              onClick={() => setMuted((v) => !v)}
-              title={muted ? 'Unmute Preview' : 'Mute Preview'}
-              className="min-h-[36px] min-w-[36px] flex items-center justify-center text-slate-300 hover:text-white hover:bg-[#1E2430] rounded-lg transition-colors"
+              onClick={() => setLoop((v) => !v)}
+              title="Toggle Loop Playback"
+              className={`w-7 h-7 hidden sm:flex items-center justify-center rounded transition-colors ${
+                loop ? 'text-[#2CA0FF] bg-[#14274E]' : 'text-slate-400 hover:text-white hover:bg-[#17284A]'
+              }`}
             >
-              {muted ? <VolumeX className="w-4 h-4 text-rose-400" /> : <Volume2 className="w-4 h-4" />}
+              <Repeat className="w-3.5 h-3.5" />
             </button>
+
+            {onSnapshotFrame && (
+              <button
+                type="button"
+                onClick={onSnapshotFrame}
+                title="Capture Freeze Frame Snapshot at Playhead"
+                className="w-7 h-7 flex items-center justify-center text-slate-300 hover:text-white hover:bg-[#17284A] rounded transition-colors"
+              >
+                <Camera className="w-3.5 h-3.5" />
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={toggleFullscreen}
+              title="Fullscreen Preview"
+              className="w-7 h-7 flex items-center justify-center text-slate-300 hover:text-white hover:bg-[#17284A] rounded transition-colors"
+            >
+              <Maximize2 className="w-3.5 h-3.5" />
+            </button>
+
+            {onAspectChange && (
+              <select
+                aria-label="Preview Aspect Ratio"
+                value={project.aspectRatio}
+                onChange={(e) => onAspectChange(e.target.value as AspectRatio)}
+                className="hidden sm:block ml-0.5 h-6 bg-[#11203E] border border-[#243963] text-slate-200 text-[10px] font-mono-tabular rounded px-1.5 focus:outline-none focus:border-[#2CA0FF]"
+              >
+                <option value="16:9">16:9</option>
+                <option value="9:16">9:16</option>
+                <option value="1:1">1:1</option>
+                <option value="4:5">4:5</option>
+                <option value="4:3">4:3</option>
+              </select>
+            )}
           </div>
         </div>
       </div>

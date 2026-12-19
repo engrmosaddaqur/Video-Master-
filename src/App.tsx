@@ -1,5 +1,6 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Bot,
   Cloud,
   CloudOff,
   Download,
@@ -8,15 +9,21 @@ import {
   Home,
   Image as ImageIcon,
   Layers,
+  LayoutGrid,
   LogOut,
   Music,
   Settings,
   Sparkles,
+  Type,
+  Upload,
   Wand2,
+  X,
+  Zap,
 } from 'lucide-react';
 import { onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/auth';
 import {
   AIPlanResult,
+  AspectRatio,
   AutoStudioConfig,
   BrandKit,
   ColorPresetName,
@@ -30,6 +37,7 @@ import {
 import { TEMPLATE_LIBRARY } from './data/templates';
 import {
   buildAutoTimelineFromTemplate,
+  captureCanvasThumbnail,
   createDefaultAutoConfig,
   createDefaultEffects,
 } from './engine/compositor';
@@ -47,26 +55,44 @@ import {
   saveMediaToDB,
   saveProjectToDB,
 } from './services/storage';
-import { HomeDashboardView, MediaLibraryView, ProjectsManagerView, SettingsAndBlueprintView } from './components/MediaProjectsViews';
-import { TemplateBrowser } from './components/TemplateBrowser';
+import { MediaLibraryView, ProjectsManagerView, SettingsAndBlueprintView } from './components/MediaProjectsViews';
 import { AutoStudioWizard } from './components/AutoStudioWizard';
-import { ProTimelineEditor } from './components/ProTimelineEditor';
-import { AudioStudioView } from './components/AudioStudioView';
-import { AIAssistantView } from './components/AIAssistantView';
 import { ExportModal } from './components/ExportModal';
 import { OfflineIndicator, PWAInstallButton } from './hooks/usePWAInstall';
+import { StudioTitleBar } from './components/studio/StudioTitleBar';
+import {
+  EditorLiveCommands,
+  EditorLiveState,
+  StudioMenuBar,
+  StudioSidebarTab,
+} from './components/studio/StudioMenuBar';
+import { ReferenceStudioWorkbench } from './components/studio/ReferenceStudioWorkbench';
 import { StudioLang, TRANSLATIONS } from './i18n/translations';
 import { auth, googleProvider } from './firebase';
 import {
   deleteBrandKitFromCloud,
   deleteCloudProject,
+  deleteCustomTemplateFromCloud,
   ensureUserProfile,
   loadBrandKitsFromCloud,
   loadCloudProjects,
+  loadCustomTemplatesFromCloud,
+  relinkCloudMediaForProject,
   saveBrandKitToCloud,
+  saveCustomTemplateToCloud,
   saveProjectToCloud,
   uploadMediaToCloudStorage,
 } from './services/cloudSync';
+
+const TemplateBrowser = React.lazy(() =>
+  import('./components/TemplateBrowser').then((m) => ({ default: m.TemplateBrowser }))
+);
+const AudioStudioView = React.lazy(() =>
+  import('./components/AudioStudioView').then((m) => ({ default: m.AudioStudioView }))
+);
+const AIAssistantView = React.lazy(() =>
+  import('./components/AIAssistantView').then((m) => ({ default: m.AIAssistantView }))
+);
 
 const CUSTOM_TEMPLATES_STORAGE_KEY = 'video_master_custom_templates_v1';
 const BRAND_KITS_STORAGE_KEY = 'video_master_brand_kits_v1';
@@ -141,15 +167,132 @@ export default function App() {
   const [undoStack, setUndoStack] = useState<ProjectData[]>([]);
   const [redoStack, setRedoStack] = useState<ProjectData[]>([]);
 
-  // Playback State
+  // Playback & Beat Analysis State
   const [currentTime, setCurrentTime] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
+  const [beatMarkersSec, setBeatMarkersSec] = useState<number[]>([]);
   const [exportModalOpen, setExportModalOpen] = useState(false);
+  const [showNavBar, setShowNavBar] = useState(true);
+  const [showShortcutsModal, setShowShortcutsModal] = useState(false);
+  const [showAboutModal, setShowAboutModal] = useState(false);
+  const [renameTrigger, setRenameTrigger] = useState(0);
+  const [lastSavedNote, setLastSavedNote] = useState<string | null>(null);
+  const [requestedSidebarTab, setRequestedSidebarTab] = useState<{
+    tab: StudioSidebarTab;
+    seq: number;
+  } | null>(null);
+  const [editorCommands, setEditorCommands] = useState<EditorLiveCommands | null>(null);
+  const [editorLiveState, setEditorLiveState] = useState<EditorLiveState>({
+    hasSelection: false,
+    hasClipboard: false,
+    canExtractAudio: false,
+    isSelectedLinked: false,
+    isSelectedMuted: false,
+    markerCount: 0,
+    clipCount: 0,
+    snapEnabled: true,
+    razorMode: false,
+    showLeftPanel: true,
+    showRightPanel: true,
+    showMixerPalette: false,
+    showTimelinePanel: true,
+    workspace: 'editing',
+  });
+  const globalMediaInputRef = useRef<HTMLInputElement | null>(null);
+  const globalProjectInputRef = useRef<HTMLInputElement | null>(null);
+  const noteTimerRef = useRef<number | null>(null);
+
+  const flashTitleNote = useCallback((msg: string) => {
+    setLastSavedNote(msg);
+    if (noteTimerRef.current) window.clearTimeout(noteTimerRef.current);
+    noteTimerRef.current = window.setTimeout(() => setLastSavedNote(null), 2600);
+  }, []);
+
+  const handleRegisterEditorCommands = useCallback((cmds: EditorLiveCommands | null) => {
+    setEditorCommands(cmds);
+  }, []);
+
+  const handleEditorLiveStateChange = useCallback((state: EditorLiveState) => {
+    setEditorLiveState(state);
+  }, []);
+
+  const handleOpenSidebarTab = useCallback(
+    (tab: StudioSidebarTab) => {
+      setRequestedSidebarTab((prev) => ({ tab, seq: (prev?.seq ?? 0) + 1 }));
+      setView((curr) => (curr === 'home' || curr === 'editor' ? curr : 'editor'));
+    },
+    []
+  );
 
   const allTemplates = useMemo(
     () => [...customTemplates, ...TEMPLATE_LIBRARY],
     [customTemplates]
   );
+
+  const handleQuickCreatePreset = useCallback(
+    (preset: 'slideshow' | 'montage' | 'social') => {
+      const targetAspect: AspectRatio = preset === 'social' ? '9:16' : '16:9';
+      const keyword =
+        preset === 'slideshow'
+          ? 'slideshow'
+          : preset === 'montage'
+            ? 'cinematic'
+            : 'social';
+      const matched =
+        allTemplates.find(
+          (tpl) =>
+            tpl.category.toLowerCase().includes(keyword) ||
+            tpl.name.toLowerCase().includes(keyword) ||
+            tpl.defaultAspectRatio === targetAspect
+        ) || TEMPLATE_LIBRARY[0];
+
+      const picked = selectedMediaIds
+        .map((id) => mediaMap.get(id))
+        .filter((m): m is MediaItem => Boolean(m));
+      const mediaForCreate = picked.length > 0 ? picked : starterMedia.slice(0, 5);
+      const nextCfg: AutoStudioConfig = {
+        ...createDefaultAutoConfig(matched),
+        aspectRatio: targetAspect,
+        targetDurationSec: preset === 'social' ? 20 : 30,
+      };
+      const rebuilt = buildAutoTimelineFromTemplate(
+        matched,
+        nextCfg,
+        mediaForCreate,
+        project.id,
+        preset === 'slideshow'
+          ? 'Photo Slideshow'
+          : preset === 'montage'
+            ? 'Video Montage'
+            : 'Social Media Video'
+      );
+      setProject(rebuilt);
+      saveProjectToDB(rebuilt).catch(() => {});
+      setCurrentTime(0);
+      setIsPlaying(false);
+      setView('editor');
+      flashTitleNote(`Created ${rebuilt.name}`);
+    },
+    [allTemplates, selectedMediaIds, mediaMap, starterMedia, project.id, flashTitleNote]
+  );
+
+  const handleOpenExportWithThumb = useCallback(() => {
+    const thumb = captureCanvasThumbnail(
+      project,
+      mediaMap,
+      Math.min(currentTime || 0.8, project.durationSec),
+      320,
+      180
+    );
+    if (thumb) {
+      setProject((prev) => {
+        const updated = { ...prev, thumbnailDataUrl: thumb };
+        saveProjectToDB(updated).catch(() => {});
+        return updated;
+      });
+    }
+    setExportModalOpen(true);
+  }, [project, mediaMap, currentTime]);
 
   const activeTemplate = useMemo(
     () => allTemplates.find((t) => t.id === project.templateId) || TEMPLATE_LIBRARY[0],
@@ -194,9 +337,10 @@ export default function App() {
         setCloudSyncing(true);
         try {
           await ensureUserProfile(user);
-          const [remoteProjects, remoteKits] = await Promise.all([
+          const [remoteProjects, remoteKits, remoteTemplates] = await Promise.all([
             loadCloudProjects(user),
             loadBrandKitsFromCloud(user).catch(() => []),
+            loadCustomTemplatesFromCloud(user).catch(() => []),
           ]);
           if (remoteProjects.length > 0) {
             setSavedProjects((localPrev) => {
@@ -219,6 +363,20 @@ export default function App() {
               const merged = Array.from(map.values()).sort((a, b) => b.updatedAt - a.updatedAt);
               try {
                 localStorage.setItem(BRAND_KITS_STORAGE_KEY, JSON.stringify(merged));
+              } catch {
+                // ignore
+              }
+              return merged;
+            });
+          }
+          if (remoteTemplates.length > 0) {
+            setCustomTemplates((localPrev) => {
+              const map = new Map<string, VideoTemplate>();
+              localPrev.forEach((tpl) => map.set(tpl.id, tpl));
+              remoteTemplates.forEach((rt) => map.set(rt.id, rt));
+              const merged = Array.from(map.values());
+              try {
+                localStorage.setItem(CUSTOM_TEMPLATES_STORAGE_KEY, JSON.stringify(merged));
               } catch {
                 // ignore
               }
@@ -504,9 +662,69 @@ export default function App() {
       }
       return next;
     });
+    if (cloudUser && cloudUser.emailVerified) {
+      imported.forEach((tpl) => {
+        saveCustomTemplateToCloud(cloudUser, tpl).catch(() => {});
+      });
+    }
+  };
+
+  const handleDeleteCustomTemplate = (templateId: string) => {
+    setCustomTemplates((prev) => {
+      const next = prev.filter((t) => t.id !== templateId);
+      try {
+        localStorage.setItem(CUSTOM_TEMPLATES_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // ignore quota errors
+      }
+      return next;
+    });
+    if (cloudUser && cloudUser.emailVerified) {
+      deleteCustomTemplateFromCloud(cloudUser, templateId).catch(() => {});
+    }
+  };
+
+  const handleUpdateMediaWaveform = (mediaId: string, peaks: number[]) => {
+    setUserMedia((prev) =>
+      prev.map((m) => {
+        if (m.id !== mediaId) return m;
+        const updated = { ...m, waveform: peaks };
+        saveMediaToDB(updated).catch(() => {});
+        return updated;
+      })
+    );
+  };
+
+  const handleRelinkMissingMedia = async (files: FileList) => {
+    const imported = await handleImportFiles(files);
+    if (imported.length === 0) return;
+    handleUpdateProject((prev) => {
+      const byName = new Map(imported.map((m) => [m.name.toLowerCase(), m]));
+      const nextClips = prev.clips.map((c) => {
+        if (!c.mediaId || mediaMap.has(c.mediaId)) return c;
+        const targetName = (prev.cloudMediaLinks?.[c.mediaId]?.name || c.label).toLowerCase();
+        const match = byName.get(targetName) || imported.find((m) => targetName.includes(m.name.toLowerCase()));
+        return match ? { ...c, mediaId: match.id } : c;
+      });
+      return { ...prev, clips: nextClips, updatedAt: Date.now() };
+    });
+  };
+
+  const handleOpenProjectWithRelink = (proj: ProjectData) => {
+    setProject(proj);
+    if (proj.mediaIds?.length) setSelectedMediaIds(proj.mediaIds);
+    setCurrentTime(0);
+    setView('editor');
+    if (proj.cloudMediaLinks && Object.keys(proj.cloudMediaLinks).length > 0) {
+      relinkCloudMediaForProject(proj, mediaLibrary, async (item) => {
+        await saveMediaToDB(item);
+        setUserMedia((prev) => (prev.some((m) => m.id === item.id) ? prev : [item, ...prev]));
+      }).catch(() => {});
+    }
   };
 
   const handleBeatSyncProject = (beatsSec: number[]) => {
+    setBeatMarkersSec(beatsSec);
     handleUpdateProject((prev) => snapVisualClipsToBeats(prev, beatsSec, 2));
     setCurrentTime(0);
   };
@@ -600,167 +818,424 @@ export default function App() {
         return updated;
       })
     );
+    setProject((prev) => ({
+      ...prev,
+      cloudMediaLinks: {
+        ...(prev.cloudMediaLinks || {}),
+        [item.id]: {
+          url: downloadUrl,
+          name: item.name,
+          type: item.type,
+          mimeType: item.mimeType || 'application/octet-stream',
+        },
+      },
+      updatedAt: Date.now(),
+    }));
   };
 
+  const handleGlobalNewProject = () => {
+    const newTpl = TEMPLATE_LIBRARY[0];
+    const newCfg = createDefaultAutoConfig(newTpl);
+    const fresh = buildAutoTimelineFromTemplate(
+      newTpl,
+      newCfg,
+      starterMedia.slice(0, 4),
+      undefined,
+      `Project ${savedProjects.length + 1}`
+    );
+    setProject(fresh);
+    setSelectedMediaIds(starterMedia.slice(0, 4).map((m) => m.id));
+    setCurrentTime(0);
+    setIsPlaying(false);
+    setUndoStack([]);
+    setRedoStack([]);
+    saveProjectToDB(fresh).catch(() => {});
+    setSavedProjects((prev) => [fresh, ...prev]);
+    flashTitleNote('New project created');
+  };
+
+  const handleGlobalSaveProject = () => {
+    const updated = { ...project, updatedAt: Date.now() };
+    setProject(updated);
+    saveProjectToDB(updated).catch(() => {});
+    setSavedProjects((prev) => [updated, ...prev.filter((p) => p.id !== updated.id)]);
+    if (cloudUser && cloudUser.emailVerified) {
+      handleManualCloudSync();
+    }
+    flashTitleNote('Saved');
+  };
+
+  const handleGlobalSaveProjectAs = () => {
+    const blob = new Blob([JSON.stringify(project, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${project.name.replace(/\s+/g, '_')}.vmproj.json`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    flashTitleNote('Exported .vmproj.json');
+  };
+
+  const handleGlobalDuplicateProject = () => {
+    const copy: ProjectData = {
+      ...project,
+      id: `proj_${crypto.randomUUID()}`,
+      name: `${project.name} (Copy)`,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+    saveProjectToDB(copy).catch(() => {});
+    setSavedProjects((prev) => [copy, ...prev]);
+    setProject(copy);
+    flashTitleNote('Duplicated project');
+  };
+
+  const handleGlobalRenameProject = (nextName: string) => {
+    const updated = { ...project, name: nextName, updatedAt: Date.now() };
+    setProject(updated);
+    saveProjectToDB(updated).catch(() => {});
+    setSavedProjects((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+    flashTitleNote('Renamed');
+  };
+
+  const handleGlobalToggleFullscreen = () => {
+    if (!document.fullscreenElement) {
+      document.documentElement.requestFullscreen?.().catch(() => {});
+    } else {
+      document.exitFullscreen?.().catch(() => {});
+    }
+  };
+
+  const handleImportProjectFileObj = async (file: File) => {
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as ProjectData;
+      if (parsed && Array.isArray(parsed.clips) && Array.isArray(parsed.tracks)) {
+        const importedProj: ProjectData = {
+          ...parsed,
+          id: `proj_${crypto.randomUUID()}`,
+          updatedAt: Date.now(),
+        };
+        await saveProjectToDB(importedProj);
+        setSavedProjects((prev) => [importedProj, ...prev]);
+        setProject(importedProj);
+        setView('editor');
+        flashTitleNote(`Opened ${importedProj.name}`);
+      }
+    } catch {
+      flashTitleNote('Invalid project file');
+    }
+  };
+
+  // Global Desktop Keyboard Shortcuts (Ctrl+S, Ctrl+Shift+S, Ctrl+Alt+N, F2, F11, ? outside editor)
+  const shortcutRef = useRef({
+    view,
+    handleGlobalSaveProject,
+    handleGlobalSaveProjectAs,
+    handleGlobalNewProject,
+    handleGlobalToggleFullscreen,
+  });
+  shortcutRef.current = {
+    view,
+    handleGlobalSaveProject,
+    handleGlobalSaveProjectAs,
+    handleGlobalNewProject,
+    handleGlobalToggleFullscreen,
+  };
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) {
+        return;
+      }
+      const s = shortcutRef.current;
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        if (e.shiftKey) s.handleGlobalSaveProjectAs();
+        else s.handleGlobalSaveProject();
+      } else if ((e.metaKey || e.ctrlKey) && e.altKey && e.key.toLowerCase() === 'n') {
+        e.preventDefault();
+        s.handleGlobalNewProject();
+      } else if (e.key === 'F2') {
+        e.preventDefault();
+        setRenameTrigger((n) => n + 1);
+      } else if (e.key === 'F11') {
+        e.preventDefault();
+        s.handleGlobalToggleFullscreen();
+      } else if ((e.key === '?' || (e.shiftKey && e.key === '/')) && s.view !== 'editor' && s.view !== 'home') {
+        e.preventDefault();
+        setShowShortcutsModal((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
   return (
-    <div className="min-h-screen bg-[#0B0D11] text-[#F1F3F7] flex flex-col pb-20 md:pb-0">
+    <div className="min-h-screen bg-[#060B16] text-[#F1F5FF] flex flex-col pb-20 md:pb-0">
       <OfflineIndicator />
 
-      {/* Top Bar: Clean 3-Zone Contract */}
-      <header className="sticky top-0 z-40 h-14 bg-[#0E1117]/95 backdrop-blur-md border-b border-[#222734] px-4 lg:px-6 flex items-center justify-between gap-6">
-        <a
-          href="#home"
-          onClick={(e) => {
-            e.preventDefault();
-            setView('home');
+      {/* Sticky Desktop NLE Window Chrome: Title Bar + Global Menu Bar + 8-Button Ribbon Bar */}
+      <header className="sticky top-0 z-40 flex flex-col bg-[#070E1E]/95 backdrop-blur-md">
+        <StudioTitleBar
+          projectName={project.name}
+          aspectRatio={project.aspectRatio}
+          durationSec={project.durationSec}
+          cloudUserEmail={cloudUser?.email || null}
+          cloudUserName={cloudUser?.displayName || null}
+          cloudSyncing={cloudSyncing}
+          cloudStatus={cloudStatus}
+          lastSavedNote={lastSavedNote}
+          renameTrigger={renameTrigger}
+          lang={lang}
+          onRenameProject={handleGlobalRenameProject}
+          onSaveProject={handleGlobalSaveProject}
+          onToggleLanguage={handleToggleLanguage}
+          onSignInGoogle={handleSignInGoogle}
+          onSignOutGoogle={handleSignOutGoogle}
+          onManualCloudSync={handleManualCloudSync}
+          onOpenSettings={() => setView('settings')}
+          onGoHome={() => setView('home')}
+          onToggleNavBar={() => setShowNavBar((v) => !v)}
+          onOpenShortcuts={() => setShowShortcutsModal(true)}
+          onOpenExport={handleOpenExportWithThumb}
+        />
+
+        <StudioMenuBar
+          activeView={view}
+          recentProjects={savedProjects}
+          currentProjectId={project.id}
+          aspectRatio={project.aspectRatio}
+          fps={project.fps}
+          canUndo={undoStack.length > 0}
+          canRedo={redoStack.length > 0}
+          showNavBar={showNavBar}
+          editorState={editorLiveState}
+          editorCommands={editorCommands}
+          lang={lang}
+          onNavigate={setView}
+          onOpenSidebarTab={handleOpenSidebarTab}
+          onNewProject={handleGlobalNewProject}
+          onOpenProject={handleOpenProjectWithRelink}
+          onOpenProjectFile={() => globalProjectInputRef.current?.click()}
+          onDuplicateProject={handleGlobalDuplicateProject}
+          onRenameProject={() => setRenameTrigger((n) => n + 1)}
+          onSaveProject={handleGlobalSaveProject}
+          onSaveProjectAs={handleGlobalSaveProjectAs}
+          onImportMediaGlobal={() => globalMediaInputRef.current?.click()}
+          onExportVideo={() => setExportModalOpen(true)}
+          onUndo={handleUndo}
+          onRedo={handleRedo}
+          onChangeAspect={(aspect: AspectRatio) => {
+            handleUpdateProject((prev) => ({
+              ...prev,
+              aspectRatio: aspect,
+              autoConfig: { ...prev.autoConfig, aspectRatio: aspect },
+              updatedAt: Date.now(),
+            }));
+            flashTitleNote(`Aspect ${aspect}`);
           }}
-          className="text-base font-bold tracking-tight text-white whitespace-nowrap shrink-0"
-        >
-          VIDEO MASTER
-        </a>
+          onChangeFps={(fps: ProjectData['fps']) => {
+            handleUpdateProject((prev) => ({ ...prev, fps, updatedAt: Date.now() }));
+            flashTitleNote(`Frame rate ${fps} fps`);
+          }}
+          onToggleNavBar={() => setShowNavBar((v) => !v)}
+          onToggleFullscreen={handleGlobalToggleFullscreen}
+          onOpenShortcuts={() => setShowShortcutsModal(true)}
+          onOpenAbout={() => setShowAboutModal(true)}
+          onToast={flashTitleNote}
+        />
 
-        <nav className="hidden md:flex items-center gap-6 text-xs font-medium text-slate-400">
-          {(
-            [
-              { id: 'home', label: t.navHome },
-              { id: 'auto', label: t.navAuto },
-              { id: 'templates', label: t.navTemplates },
-              { id: 'editor', label: t.navEditor },
-              { id: 'ai', label: t.navAI },
-            ] as Array<{ id: StudioView; label: string }>
-          ).map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => setView(item.id)}
-              className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
-                view === item.id
-                  ? 'border-emerald-500 text-white font-semibold'
-                  : 'border-transparent hover:text-white'
-              }`}
-            >
-              {item.label}
-            </button>
-          ))}
-        </nav>
+        {showNavBar && (
+          <div className="hidden md:flex items-center gap-1 px-2 h-11 bg-gradient-to-b from-[#0A1326] to-[#070E1C] border-b border-[#1A2A4A] shadow-[0_2px_10px_rgba(0,0,0,0.45)]">
+            <nav className="flex-1 grid grid-cols-8 gap-1.5 min-w-0">
+              {(
+                [
+                  {
+                    id: 'home',
+                    label: t.navHome,
+                    icon: Home,
+                    iconColor: 'text-white',
+                    active: view === 'home',
+                    onClick: () => {
+                      setView('home');
+                      setRequestedSidebarTab((p) => ({ tab: 'media', seq: (p?.seq ?? 0) + 1 }));
+                    },
+                  },
+                  {
+                    id: 'auto',
+                    label: 'Auto Create',
+                    icon: Zap,
+                    iconColor: 'text-amber-400',
+                    active: view === 'auto',
+                    onClick: () => setView('auto'),
+                  },
+                  {
+                    id: 'templates',
+                    label: t.navTemplates,
+                    icon: LayoutGrid,
+                    iconColor: 'text-slate-300',
+                    active: view === 'templates',
+                    onClick: () => setView('templates'),
+                  },
+                  {
+                    id: 'editor',
+                    label: 'Video Editor',
+                    icon: Film,
+                    iconColor: 'text-sky-400',
+                    active: view === 'editor' && requestedSidebarTab?.tab !== 'text',
+                    onClick: () => setView('editor'),
+                  },
+                  {
+                    id: 'audio',
+                    label: 'Audio Studio',
+                    icon: Music,
+                    iconColor: 'text-violet-400',
+                    active: view === 'audio',
+                    onClick: () => setView('audio'),
+                  },
+                  {
+                    id: 'text',
+                    label: 'Text & Animation',
+                    icon: Type,
+                    iconColor: 'text-rose-400',
+                    active: view === 'editor' && requestedSidebarTab?.tab === 'text',
+                    onClick: () => handleOpenSidebarTab('text'),
+                  },
+                  {
+                    id: 'ai',
+                    label: 'AI Assistant',
+                    icon: Bot,
+                    iconColor: 'text-cyan-400',
+                    active: view === 'ai',
+                    onClick: () => setView('ai'),
+                  },
+                ] as const
+              ).map((item) => {
+                const Icon = item.icon;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={item.onClick}
+                    className={`h-8 rounded-lg flex items-center justify-center gap-2 text-[12px] font-semibold tracking-tight transition-all border whitespace-nowrap overflow-hidden px-2 ${
+                      item.active
+                        ? 'bg-gradient-to-b from-[#1F9BFF] via-[#0E74FF] to-[#0854D6] border-[#5BB4FF]/70 text-white shadow-[0_0_16px_rgba(20,130,255,0.55),inset_0_1px_0_rgba(255,255,255,0.35)]'
+                        : 'bg-gradient-to-b from-[#101C36] to-[#0A1326] border-[#1F3158]/80 text-slate-100 hover:border-[#3A63B0] hover:from-[#162749] hover:to-[#0F1B35]'
+                    }`}
+                  >
+                    <Icon className={`w-4 h-4 shrink-0 ${item.active ? 'text-white' : item.iconColor}`} />
+                    <span className="truncate">{item.label}</span>
+                  </button>
+                );
+              })}
 
-        <div className="flex items-center gap-2 shrink-0">
-          <PWAInstallButton />
-
-          <button
-            type="button"
-            onClick={handleToggleLanguage}
-            title="Switch Studio UI Language (English / বাংলা)"
-            className="px-2.5 py-1.5 bg-[#171C26] hover:bg-[#1F2633] border border-[#262E3F] text-xs font-medium text-slate-200 rounded-lg whitespace-nowrap shrink-0"
-          >
-            {lang === 'en' ? 'বাংলা' : 'EN'}
-          </button>
-
-          {cloudUser ? (
-            <div className="hidden sm:flex items-center gap-1.5">
               <button
                 type="button"
-                onClick={handleManualCloudSync}
-                disabled={cloudSyncing}
-                title={cloudUser.email || 'Cloud Sync'}
-                className="px-3 py-1.5 bg-[#171C26] hover:bg-[#1F2633] border border-[#262E3F] text-xs text-slate-200 rounded-lg flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                onClick={handleOpenExportWithThumb}
+                className="h-8 rounded-lg flex items-center justify-center gap-2 text-[12px] font-bold tracking-tight transition-all border border-[#56EE8B]/60 bg-gradient-to-b from-[#2AD167] via-[#17B351] to-[#0C8A3B] text-white shadow-[0_0_16px_rgba(22,180,85,0.45),inset_0_1px_0_rgba(255,255,255,0.35)] hover:brightness-110 whitespace-nowrap overflow-hidden px-2"
               >
-                <Cloud className="w-3.5 h-3.5 text-emerald-400" />
-                <span>{cloudSyncing ? t.syncing : cloudStatus || t.cloudReady}</span>
+                <Upload className="w-4 h-4 shrink-0 text-white" />
+                <span className="truncate">{t.exportBtn}</span>
               </button>
-              <button
-                type="button"
-                onClick={handleSignOutGoogle}
-                title="Sign out"
-                className="p-2 text-slate-400 hover:text-white rounded-lg hover:bg-[#171C26]"
-              >
-                <LogOut className="w-3.5 h-3.5" />
-              </button>
+            </nav>
+
+            <div className="hidden xl:flex items-center shrink-0 pl-1">
+              <PWAInstallButton />
             </div>
-          ) : (
-            <button
-              type="button"
-              onClick={handleSignInGoogle}
-              className="px-3 py-1.5 bg-[#171C26] hover:bg-[#1F2633] border border-[#262E3F] text-xs font-medium text-slate-200 rounded-lg flex items-center gap-1.5 whitespace-nowrap shrink-0"
-            >
-              <CloudOff className="w-3.5 h-3.5 text-slate-400" />
-              <span className="hidden sm:inline">{t.signInSync}</span>
-            </button>
-          )}
+          </div>
+        )}
 
-          <button
-            type="button"
-            onClick={() => setExportModalOpen(true)}
-            className="px-4 py-2 bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold rounded-lg flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>{t.exportBtn}</span>
-          </button>
-        </div>
+        {/* Hidden Global File Inputs for File → Open / Import Media */}
+        <input
+          ref={globalMediaInputRef}
+          type="file"
+          multiple
+          accept="image/*,video/*,audio/*"
+          className="hidden"
+          onChange={async (e) => {
+            if (!e.target.files || e.target.files.length === 0) return;
+            const added = await handleImportFiles(e.target.files);
+            e.target.value = '';
+            flashTitleNote(`Imported ${added.length} file${added.length === 1 ? '' : 's'}`);
+          }}
+        />
+        <input
+          ref={globalProjectInputRef}
+          type="file"
+          accept=".json,.vmproj.json"
+          className="hidden"
+          onChange={async (e) => {
+            const file = e.target.files?.[0];
+            if (!file) return;
+            await handleImportProjectFileObj(file);
+            e.target.value = '';
+          }}
+        />
       </header>
 
-      {/* Secondary Studio Workspace Sub-Bar (Desktop) */}
-      <div className="hidden md:flex items-center justify-between px-4 lg:px-6 py-2 bg-[#11141B] border-b border-[#1D222E] text-xs">
-        <div className="flex items-center gap-1">
-          {(
-            [
-              { id: 'audio', icon: Music, label: t.navAudio },
-              { id: 'media', icon: ImageIcon, label: t.navMedia },
-              { id: 'projects', icon: FolderKanban, label: t.navProjects },
-              { id: 'settings', icon: Settings, label: t.navSettings },
-            ] as Array<{ id: StudioView; icon: React.FC<{ className?: string }>; label: string }>
-          ).map((sub) => {
-            const Icon = sub.icon;
-            return (
-              <button
-                key={sub.id}
-                type="button"
-                onClick={() => setView(sub.id)}
-                className={`px-3 py-1 rounded-md flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
-                  view === sub.id
-                    ? 'bg-[#1D2330] text-emerald-400 font-medium'
-                    : 'text-slate-400 hover:text-white hover:bg-[#171B24]'
-                }`}
-              >
-                <Icon className="w-3.5 h-3.5" />
-                <span>{sub.label}</span>
-              </button>
-            );
-          })}
-        </div>
-
-        <div className="flex items-center gap-3 text-slate-400 font-mono-tabular">
-          <span className="truncate max-w-[200px] text-slate-300">{project.name}</span>
-          <span aria-hidden="true">·</span>
-          <span>{project.aspectRatio}</span>
-          <span aria-hidden="true">·</span>
-          <span>{project.durationSec.toFixed(1)}s</span>
-        </div>
-      </div>
-
       {/* Main Content Container */}
-      <main className="flex-1 w-full max-w-[1440px] mx-auto px-4 lg:px-6 py-5">
-        {view === 'home' && (
-          <HomeDashboardView
-            projects={savedProjects}
+      <main
+        className={`flex-1 w-full mx-auto ${
+          view === 'home' || view === 'editor'
+            ? 'max-w-full px-2 lg:px-2.5 py-2'
+            : 'max-w-[1440px] px-4 lg:px-6 py-4'
+        }`}
+      >
+        {(view === 'home' || view === 'editor') && (
+          <ReferenceStudioWorkbench
+            project={project}
+            recentProjects={savedProjects}
+            mediaLibrary={mediaLibrary}
+            mediaMap={mediaMap}
+            currentTime={currentTime}
+            isPlaying={isPlaying}
+            canUndo={undoStack.length > 0}
+            canRedo={redoStack.length > 0}
+            ffmpegAvailable={ffmpegAvailable}
+            beatMarkersSec={beatMarkersSec}
             lang={lang}
-            onNavigate={setView}
-            onSelectTemplateAndStart={(tpl) => handleSelectTemplate(tpl, true)}
-            onOpenProject={(proj) => {
-              setProject(proj);
-              if (proj.mediaIds?.length) setSelectedMediaIds(proj.mediaIds);
-              setCurrentTime(0);
-              setView('editor');
-            }}
+            initialSidebarTab="media"
+            requestedSidebarTab={requestedSidebarTab}
+            onUndo={handleUndo}
+            onRedo={handleRedo}
+            onTimeChange={setCurrentTime}
+            onPlayingChange={setIsPlaying}
+            onUpdateProject={handleUpdateProject}
+            onImportFiles={handleImportFiles}
+            onApplyTemplate={(tpl) => handleSelectTemplate(tpl, false)}
+            onOpenProject={handleOpenProjectWithRelink}
+            onNewProject={handleGlobalNewProject}
+            onQuickCreate={handleQuickCreatePreset}
+            onOpenTemplatesPage={() => setView('templates')}
+            onOpenProjectsPage={() => setView('projects')}
+            onBeatSyncTimeline={handleBeatSyncActiveMusic}
+            onRegisterCommands={handleRegisterEditorCommands}
+            onLiveStateChange={handleEditorLiveStateChange}
+            onOpenExport={handleOpenExportWithThumb}
+            onToast={flashTitleNote}
           />
         )}
 
+        <Suspense
+          fallback={
+            <div className="py-20 flex items-center justify-center text-sm text-slate-400">
+              Loading studio workspace...
+            </div>
+          }
+        >
         {view === 'templates' && (
           <TemplateBrowser
             selectedTemplateId={project.templateId}
             customTemplates={customTemplates}
+            lang={lang}
             onSelectTemplate={(tpl) => handleSelectTemplate(tpl, true)}
             onImportTemplatePack={handleImportTemplatePack}
+            onDeleteCustomTemplate={handleDeleteCustomTemplate}
           />
         )}
 
@@ -789,32 +1264,14 @@ export default function App() {
           />
         )}
 
-        {view === 'editor' && (
-          <ProTimelineEditor
-            project={project}
-            mediaLibrary={mediaLibrary}
-            mediaMap={mediaMap}
-            currentTime={currentTime}
-            isPlaying={isPlaying}
-            canUndo={undoStack.length > 0}
-            canRedo={redoStack.length > 0}
-            onUndo={handleUndo}
-            onRedo={handleRedo}
-            onTimeChange={setCurrentTime}
-            onPlayingChange={setIsPlaying}
-            onUpdateProject={handleUpdateProject}
-            onImportFiles={handleImportFiles}
-            onApplyTemplate={(tpl) => handleSelectTemplate(tpl, false)}
-            onBeatSyncTimeline={handleBeatSyncActiveMusic}
-            onOpenExport={() => setExportModalOpen(true)}
-          />
-        )}
+
 
         {view === 'audio' && (
           <AudioStudioView
             mediaLibrary={mediaLibrary}
             activeMusicId={project.autoConfig.musicTrackId}
             aiAvailable={aiAvailable}
+            lang={lang}
             onSelectProjectMusic={(trackId) => {
               handleUpdateAutoConfig({ musicTrackId: trackId });
             }}
@@ -871,6 +1328,7 @@ export default function App() {
             onInsertAISubtitles={handleInsertAISubtitles}
           />
         )}
+        </Suspense>
 
         {view === 'media' && (
           <MediaLibraryView
@@ -921,12 +1379,7 @@ export default function App() {
               setCurrentTime(0);
               setView('auto');
             }}
-            onOpenProject={(proj) => {
-              setProject(proj);
-              if (proj.mediaIds?.length) setSelectedMediaIds(proj.mediaIds);
-              setCurrentTime(0);
-              setView('editor');
-            }}
+            onOpenProject={handleOpenProjectWithRelink}
             onDuplicateProject={(proj) => {
               const copy: ProjectData = {
                 ...proj,
@@ -1034,6 +1487,85 @@ export default function App() {
           saveExportHistoryToDB(item).catch(() => {});
         }}
       />
+      {/* Global Keyboard Shortcuts Modal */}
+      {showShortcutsModal && (
+        <div
+          className="fixed inset-0 z-[90] bg-black/70 flex items-center justify-center p-4"
+          onClick={() => setShowShortcutsModal(false)}
+        >
+          <div
+            className="w-full max-w-md bg-[#13161D] border border-[#252B3B] rounded-2xl p-5 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between mb-4">
+              <h3 className="text-sm font-bold text-white">Keyboard Shortcuts</h3>
+              <button
+                type="button"
+                onClick={() => setShowShortcutsModal(false)}
+                className="p-1 text-slate-400 hover:text-white rounded"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-2 text-xs">
+              {[
+                ['Ctrl / Cmd + S', 'Save project'],
+                ['Ctrl + Shift + S', 'Save as .vmproj.json'],
+                ['Ctrl + Alt + N', 'New project'],
+                ['F2 / F11', 'Rename / Fullscreen'],
+                ['Space / J K L', 'Play / -2s Stop +2s'],
+                ['V / C', 'Select / Razor tool'],
+                ['S / M / N', 'Split / Marker / Snap'],
+                ['Ctrl + X / C / V', 'Cut / Copy / Paste'],
+                ['Ctrl + D / A', 'Duplicate / Select all'],
+                ['Del / Backspace', 'Delete clip (+linked)'],
+                ['Ctrl + Z / Shift+Z', 'Undo / Redo'],
+                ['Ctrl + I / E', 'Import / Export video'],
+                ['Shift + Z', 'Fit timeline to view'],
+                ['?', 'Toggle shortcuts'],
+              ].map(([key, desc]) => (
+                <div key={key} className="bg-[#0B0D11] border border-[#1E2430] rounded-lg p-2">
+                  <div className="font-mono-tabular text-[11px] font-semibold text-emerald-400">{key}</div>
+                  <div className="text-[11px] text-slate-400 mt-0.5">{desc}</div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Global About VIDEO MASTER Modal */}
+      {showAboutModal && (
+        <div
+          className="fixed inset-0 z-[90] bg-black/70 flex items-center justify-center p-4"
+          onClick={() => setShowAboutModal(false)}
+        >
+          <div
+            className="w-full max-w-sm bg-[#13161D] border border-[#252B3B] rounded-2xl p-5 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between mb-3">
+              <h3 className="text-sm font-bold text-white">VIDEO MASTER</h3>
+              <button
+                type="button"
+                onClick={() => setShowAboutModal(false)}
+                className="p-1 text-slate-400 hover:text-white rounded"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-300 leading-relaxed">
+              Create Videos. Instantly. Professionally. Desktop-grade non-linear video studio with
+              WebGL2 GPU transitions, real-time audio mixer, templates, and MP4 export.
+            </p>
+            <div className="mt-4 pt-3 border-t border-[#222734] text-[11px] text-slate-400 flex flex-col gap-1 font-mono-tabular">
+              <div>Version: 1.0</div>
+              <div>Developer: Mosaddaq</div>
+              <div>Backend FFmpeg: {ffmpegAvailable ? 'Available' : 'Browser fallback'}</div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

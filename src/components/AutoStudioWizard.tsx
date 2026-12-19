@@ -234,7 +234,7 @@ export const AutoStudioWizard: React.FC<AutoStudioWizardProps> = ({
                   className="px-3.5 py-2 bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-semibold rounded-lg flex items-center gap-1.5 whitespace-nowrap shrink-0"
                 >
                   <Upload className="w-3.5 h-3.5" />
-                  <span>Import Files</span>
+                  <span>{t.importFilesBtn}</span>
                 </button>
                 <button
                   type="button"
@@ -242,7 +242,7 @@ export const AutoStudioWizard: React.FC<AutoStudioWizardProps> = ({
                   className="px-3 py-2 bg-[#1D2330] hover:bg-[#262E3F] text-white text-xs font-medium rounded-lg flex items-center gap-1.5 whitespace-nowrap shrink-0"
                 >
                   <Camera className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">Camera</span>
+                  <span className="hidden sm:inline">{t.captureBtn}</span>
                 </button>
               </div>
             </div>
@@ -284,7 +284,7 @@ export const AutoStudioWizard: React.FC<AutoStudioWizardProps> = ({
               }`}
             >
               <div className="text-xs text-slate-300 font-medium">
-                Drag & drop JPG, PNG, WEBP, MP4, MOV, or WEBM files here, or click to browse
+                {t.dragDropHint}
               </div>
             </div>
 
@@ -292,13 +292,13 @@ export const AutoStudioWizard: React.FC<AutoStudioWizardProps> = ({
             {selectedVisuals.length > 0 && (
               <div>
                 <div className="flex items-center justify-between text-xs text-slate-400 mb-2">
-                  <span>Sequence Order ({selectedVisuals.length} items)</span>
+                  <span>{t.sequenceOrderLabel} ({selectedVisuals.length})</span>
                   <button
                     type="button"
                     onClick={() => onUpdateSelectedMedia([])}
                     className="text-rose-400 hover:text-rose-300"
                   >
-                    Clear Selection
+                    {t.clearSelectionBtn}
                   </button>
                 </div>
                 <div className="flex items-center gap-2 overflow-x-auto pb-2">
@@ -409,7 +409,7 @@ export const AutoStudioWizard: React.FC<AutoStudioWizardProps> = ({
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <Type className="w-4 h-4 text-emerald-400" />
-                <h2 className="text-base font-semibold text-white">Title, Subtitle & Typography</h2>
+                <h2 className="text-base font-semibold text-white">{t.titleTypographyHeading}</h2>
               </div>
               <button
                 type="button"
@@ -577,7 +577,7 @@ export const AutoStudioWizard: React.FC<AutoStudioWizardProps> = ({
               <div>
                 <label className="block text-xs text-slate-400 mb-1 flex items-center gap-1.5">
                   <Music className="w-3.5 h-3.5" />
-                  <span>Background Music</span>
+                  <span>{t.bgMusicLabel}</span>
                 </label>
                 <select
                   value={config.musicTrackId}
@@ -605,7 +605,7 @@ export const AutoStudioWizard: React.FC<AutoStudioWizardProps> = ({
               </div>
 
               <div>
-                <label className="block text-xs text-slate-400 mb-1">Aspect Ratio</label>
+                <label className="block text-xs text-slate-400 mb-1">{t.aspectRatioLabel}</label>
                 <select
                   value={config.aspectRatio}
                   onChange={(e) => onUpdateConfig({ aspectRatio: e.target.value as AspectRatio })}
@@ -622,7 +622,7 @@ export const AutoStudioWizard: React.FC<AutoStudioWizardProps> = ({
 
             <div>
               <div className="flex justify-between text-xs text-slate-400 mb-1">
-                <span>Total Video Duration</span>
+                <span>{t.totalDurationLabel}</span>
                 <span className="font-mono-tabular text-emerald-400 font-semibold">
                   {config.targetDurationSec}s
                 </span>

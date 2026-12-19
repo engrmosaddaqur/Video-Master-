@@ -19,15 +19,16 @@ jobs:
           node-version: '22'
           cache: 'npm'
 
-      - name: Install dependencies, run tests, and build frontend
+      - name: Install dependencies, run tests, and build frontend + server
         run: |
           npm ci
           npm test
           npm run build
+          npm run build:server
 
       - name: Package Electron Windows app
         run: |
-          npx --yes electron-builder --win dir --x64 --config.appId=com.mosaddaq.videomaster --config.productName="VIDEO MASTER" --config.directories.output=release --config.extraMetadata.main=electron/main.cjs
+          npx --yes electron-builder --win dir --x64 --config.appId=com.mosaddaq.videomaster --config.productName="VIDEO MASTER" --config.directories.output=release --config.extraMetadata.main=electron/main.cjs --config.files="dist/**,dist-server/**,electron/**,package.json"
 
       - name: Build Inno Setup Windows Installer (.exe)
         run: |

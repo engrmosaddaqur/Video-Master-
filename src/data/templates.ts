@@ -1,7 +1,9 @@
 import {
   AspectRatio,
+  BlendMode,
   ColorPresetName,
   LayoutMode,
+  MaskShape,
   MotionPreset,
   OverlayKind,
   SocialPlatform,
@@ -10,6 +12,87 @@ import {
   TransitionType,
   VideoTemplate,
 } from '../types/studio';
+
+export const TRANSITION_CATALOG: Array<{ id: TransitionType; label: string; tag: string }> = [
+  { id: 'crossfade', label: 'Cross Dissolve', tag: 'Smooth' },
+  { id: 'slide_left', label: 'Slide Left', tag: 'Basic' },
+  { id: 'slide_up', label: 'Slide Up', tag: 'Basic' },
+  { id: 'zoom_in', label: 'Zoom Burst', tag: 'Dynamic' },
+  { id: 'wipe_right', label: 'Wipe Right', tag: 'Clean' },
+  { id: 'glitch', label: 'Digital Glitch', tag: 'FX' },
+  { id: 'film_burn', label: 'Film Burn', tag: 'Light' },
+  { id: 'split_reveal', label: 'Split Reveal', tag: 'Cinema' },
+  { id: 'whip_pan', label: 'Whip Pan', tag: 'CapCut' },
+  { id: 'flash_white', label: 'Flash White', tag: 'CapCut' },
+  { id: 'spin_zoom', label: 'Spin Zoom', tag: 'CapCut' },
+  { id: 'rgb_split', label: 'RGB Split', tag: 'FX' },
+  { id: 'luma_fade', label: 'Luma Fade', tag: 'Cinema' },
+  { id: 'curtain_open', label: 'Curtain Open', tag: 'Cinema' },
+  { id: 'ripple_wave', label: 'Ripple Wave', tag: 'Water' },
+  { id: 'pixel_dissolve', label: 'Pixel Dissolve', tag: 'Retro' },
+];
+
+export const OVERLAY_FX_CATALOG: Array<{ id: OverlayKind; label: string; tag: string }> = [
+  { id: 'none', label: 'None', tag: 'Clean' },
+  { id: 'particles', label: 'Particles', tag: 'Dreamy' },
+  { id: 'light_leak', label: 'Light Leak', tag: 'Light' },
+  { id: 'film_grain', label: 'Film Grain', tag: 'Retro' },
+  { id: 'bokeh', label: 'Golden Bokeh', tag: 'Dreamy' },
+  { id: 'scanlines', label: 'CRT Scanlines', tag: 'Retro' },
+  { id: 'vignette_frame', label: 'Cinema Matte', tag: 'Cinema' },
+  { id: 'neon_border', label: 'Neon Border', tag: 'Cyber' },
+  { id: 'confetti', label: 'Confetti Party', tag: 'Party' },
+  { id: 'snow', label: 'Falling Snow', tag: 'Nature' },
+  { id: 'rain_streaks', label: 'Rain Streaks', tag: 'Nature' },
+  { id: 'golden_dust', label: 'Golden Dust', tag: 'Luxury' },
+  { id: 'prism_flare', label: 'Prism Flare', tag: 'Light' },
+  { id: 'vhs_tape', label: 'VHS Tape', tag: 'Retro' },
+  { id: 'camera_shake', label: 'Beat Shake', tag: 'Action' },
+  { id: 'rgb_pulse', label: 'RGB Pulse', tag: 'Club' },
+  { id: 'spotlight', label: 'Stage Spotlight', tag: 'Cinema' },
+  { id: 'ember_sparks', label: 'Ember Sparks', tag: 'Action' },
+];
+
+export const MOTION_CATALOG: Array<{ id: MotionPreset; label: string }> = [
+  { id: 'ken_burns_in', label: 'Ken Burns In' },
+  { id: 'ken_burns_out', label: 'Ken Burns Out' },
+  { id: 'pan_left', label: 'Pan Left' },
+  { id: 'pan_right', label: 'Pan Right' },
+  { id: 'tilt_up', label: 'Tilt Up' },
+  { id: 'orbit_3d', label: '3D Orbit' },
+  { id: 'pulse_beat', label: 'Beat Pulse' },
+  { id: 'static', label: 'Static Hold' },
+  { id: 'shake_bass', label: 'Bass Shake' },
+  { id: 'zoom_bounce', label: 'Zoom Bounce' },
+  { id: 'tilt_swing', label: 'Pendulum Swing' },
+  { id: 'flash_zoom', label: 'Flash Zoom' },
+  { id: 'drift_diagonal', label: 'Diagonal Drift' },
+];
+
+const UNIQUE_TRANSITIONS: TransitionType[] = TRANSITION_CATALOG.map((t) => t.id);
+const UNIQUE_OVERLAYS: OverlayKind[] = OVERLAY_FX_CATALOG.filter((o) => o.id !== 'none').map((o) => o.id);
+const UNIQUE_MOTIONS: MotionPreset[] = MOTION_CATALOG.map((m) => m.id);
+const UNIQUE_TEXT_ANIMS: TextAnimation[] = [
+  'fade_up',
+  'cinematic_tracking',
+  'typewriter',
+  'slide_in',
+  'scale_pop',
+  'neon_glow',
+  'lower_third',
+];
+const UNIQUE_COLORS: ColorPresetName[] = [
+  'natural',
+  'teal_orange',
+  'warm_vintage',
+  'monochrome',
+  'vibrant_social',
+  'moody_dark',
+];
+const UNIQUE_BLENDS: BlendMode[] = ['source-over', 'source-over', 'screen', 'overlay', 'source-over', 'lighten'];
+const UNIQUE_MASKS: MaskShape[] = ['none', 'none', 'rounded', 'none', 'circle', 'none', 'diamond', 'split_horizontal', 'heart'];
+
+let globalTemplateSequence = 0;
 
 export const STUDIO_SAMPLE_IMAGES = [
   '/src/assets/images/template_cinematic_horizon_1797521601577.jpg',
@@ -39,6 +122,9 @@ interface TemplateSeed {
   font?: string;
   music?: string;
   imgIdx?: number;
+  blendMode?: BlendMode;
+  maskShape?: MaskShape;
+  blurredBgFill?: boolean;
   trending?: boolean;
   recommended?: boolean;
   supportsPhotos?: boolean;
@@ -50,33 +136,64 @@ function buildGroup(
   prefix: string,
   seeds: TemplateSeed[]
 ): VideoTemplate[] {
-  return seeds.map((s, idx) => ({
-    id: `${prefix}_${idx + 1}`,
-    name: s.name,
-    category,
-    subCategory: s.subCategory,
-    platform: s.platform,
-    description: s.description,
-    defaultAspectRatio: s.aspect ?? '16:9',
-    defaultDurationSec: s.duration ?? 24,
-    recommendedMediaCount: s.mediaCount ?? 8,
-    supportsPhotos: s.supportsPhotos ?? true,
-    supportsVideos: s.supportsVideos ?? true,
-    transition: s.transition ?? 'crossfade',
-    transitionDurationSec: 0.75,
-    motionPreset: s.motion ?? 'ken_burns_in',
-    textAnimation: s.textAnim ?? 'fade_up',
-    colorPreset: s.color ?? 'natural',
-    overlayEffect: s.overlay ?? 'none',
-    layoutMode: s.layout ?? 'single',
-    accentColor: s.accent ?? '#10B981',
-    bgColor: s.bg ?? '#0B0D11',
-    fontFamily: s.font ?? 'Plus Jakarta Sans',
-    previewImage: STUDIO_SAMPLE_IMAGES[(s.imgIdx ?? idx) % STUDIO_SAMPLE_IMAGES.length],
-    musicTrackId: s.music ?? 'music_cinematic_horizon',
-    isTrending: Boolean(s.trending),
-    isRecommended: Boolean(s.recommended),
-  }));
+  return seeds.map((s, idx) => {
+    const seq = globalTemplateSequence++;
+    // Guarantee CapCut-style distinct effect + transition + motion per template while keeping theme fit
+    const transition: TransitionType =
+      seq === 0 && s.transition
+        ? s.transition
+        : UNIQUE_TRANSITIONS[(seq + (s.transition ? UNIQUE_TRANSITIONS.indexOf(s.transition) : 0)) % UNIQUE_TRANSITIONS.length];
+    const overlayEffect: OverlayKind =
+      idx === 0 && s.overlay
+        ? s.overlay
+        : UNIQUE_OVERLAYS[(seq * 3 + idx + (s.overlay && s.overlay !== 'none' ? UNIQUE_OVERLAYS.indexOf(s.overlay) : 0)) % UNIQUE_OVERLAYS.length];
+    const motionPreset: MotionPreset =
+      idx === 0 && s.motion
+        ? s.motion
+        : UNIQUE_MOTIONS[(seq * 5 + idx + (s.motion ? UNIQUE_MOTIONS.indexOf(s.motion) : 0)) % UNIQUE_MOTIONS.length];
+    const textAnimation: TextAnimation =
+      s.textAnim && idx % 3 === 0
+        ? s.textAnim
+        : UNIQUE_TEXT_ANIMS[(seq * 2 + idx) % UNIQUE_TEXT_ANIMS.length];
+    const colorPreset: ColorPresetName =
+      s.color && idx % 2 === 0
+        ? s.color
+        : UNIQUE_COLORS[(seq + (s.color ? UNIQUE_COLORS.indexOf(s.color) : 0)) % UNIQUE_COLORS.length];
+    const blendMode: BlendMode = s.blendMode ?? UNIQUE_BLENDS[seq % UNIQUE_BLENDS.length];
+    const maskShape: MaskShape =
+      s.maskShape ?? (category === 'fx' || seq % 7 === 0 ? UNIQUE_MASKS[seq % UNIQUE_MASKS.length] : 'none');
+
+    return {
+      id: `${prefix}_${idx + 1}`,
+      name: s.name,
+      category,
+      subCategory: s.subCategory,
+      platform: s.platform,
+      description: s.description,
+      defaultAspectRatio: s.aspect ?? '16:9',
+      defaultDurationSec: s.duration ?? 24,
+      recommendedMediaCount: s.mediaCount ?? 8,
+      supportsPhotos: s.supportsPhotos ?? true,
+      supportsVideos: s.supportsVideos ?? true,
+      transition,
+      transitionDurationSec: 0.65 + (seq % 4) * 0.1,
+      motionPreset,
+      textAnimation,
+      colorPreset,
+      overlayEffect,
+      layoutMode: s.layout ?? 'single',
+      blendMode,
+      maskShape,
+      blurredBgFill: s.blurredBgFill ?? ((s.aspect === '9:16' || s.aspect === '1:1') && seq % 2 === 0),
+      accentColor: s.accent ?? '#10B981',
+      bgColor: s.bg ?? '#0B0D11',
+      fontFamily: s.font ?? 'Plus Jakarta Sans',
+      previewImage: STUDIO_SAMPLE_IMAGES[(s.imgIdx ?? idx) % STUDIO_SAMPLE_IMAGES.length],
+      musicTrackId: s.music ?? 'music_cinematic_horizon',
+      isTrending: Boolean(s.trending),
+      isRecommended: Boolean(s.recommended),
+    };
+  });
 }
 
 const SLIDESHOW_SEEDS: TemplateSeed[] = [
@@ -105,8 +222,8 @@ const SLIDESHOW_SEEDS: TemplateSeed[] = [
 ];
 
 const CINEMATIC_SEEDS: TemplateSeed[] = [
-  { name: 'Cinematic Intro', subCategory: 'Openers', description: 'Widescreen letterbox opener with dramatic tracking typography and deep ambient swell.', duration: 12, mediaCount: 5, transition: 'crossfade', textAnim: 'cinematic_tracking', color: 'teal_orange', overlay: 'vignette_frame', music: 'music_epic_trailer', recommended: true, imgIdx: 0 },
-  { name: 'Movie Trailer Style', subCategory: 'Trailers', description: 'High-impact rhythmic cuts with bold uppercase impact cards and bass drops.', duration: 24, mediaCount: 10, transition: 'glitch', motion: 'zoom_in' as unknown as MotionPreset, textAnim: 'cinematic_tracking', color: 'moody_dark', overlay: 'film_grain', music: 'music_epic_trailer', trending: true, imgIdx: 1 },
+  { name: 'Cinematic Intro', subCategory: 'Openers', description: 'Widescreen letterbox opener with dramatic tracking typography and deep ambient swell.', duration: 12, mediaCount: 5, transition: 'luma_fade', textAnim: 'cinematic_tracking', color: 'teal_orange', overlay: 'vignette_frame', music: 'music_epic_trailer', recommended: true, imgIdx: 0 },
+  { name: 'Movie Trailer Style', subCategory: 'Trailers', description: 'High-impact rhythmic cuts with bold uppercase impact cards and bass drops.', duration: 24, mediaCount: 10, transition: 'whip_pan', motion: 'flash_zoom', textAnim: 'cinematic_tracking', color: 'moody_dark', overlay: 'ember_sparks', music: 'music_epic_trailer', trending: true, imgIdx: 1 },
   { name: 'Epic Title Reveal', subCategory: 'Titles', description: 'Glowing metallic title emergence over atmospheric mountain fog.', duration: 10, mediaCount: 3, transition: 'split_reveal', textAnim: 'neon_glow', color: 'teal_orange', overlay: 'particles', music: 'music_epic_trailer', imgIdx: 0 },
   { name: 'Dramatic Logo Reveal', subCategory: 'Branding', description: 'Dark studio rim-lit backdrop tailored for brand intros and channel bumpers.', duration: 8, mediaCount: 2, transition: 'zoom_in', textAnim: 'cinematic_tracking', color: 'moody_dark', overlay: 'light_leak', music: 'music_epic_trailer', imgIdx: 4 },
   { name: 'Cinematic Travel Intro', subCategory: 'Travel', description: 'Aerial horizon glide paired with sweeping subtitle coordinates.', duration: 18, mediaCount: 7, transition: 'crossfade', motion: 'pan_right', color: 'teal_orange', overlay: 'light_leak', music: 'music_cinematic_horizon', recommended: true, imgIdx: 2 },

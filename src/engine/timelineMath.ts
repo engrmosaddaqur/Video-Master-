@@ -181,3 +181,129 @@ export function connectAudioWithEQ(
   midFilter.connect(highFilter);
   highFilter.connect(destNode);
 }
+
+/**
+ * Deletes the selected clip(s) and shifts subsequent clips on each affected track left to close the gap.
+ */
+export function rippleDeleteClips(
+  clips: TimelineClip[],
+  clipIdsToDelete: string[]
+): TimelineClip[] {
+  if (clipIdsToDelete.length === 0) return clips;
+  const removeSet = new Set(clipIdsToDelete);
+  const removed = clips.filter((c) => removeSet.has(c.id));
+  if (removed.length === 0) return clips;
+
+  const remaining = clips
+    .filter((c) => !removeSet.has(c.id))
+    .map((c) => ({ ...c }));
+
+  // Process removed intervals grouped by track, sorted from right to left so shifts compose cleanly.
+  const intervalsByTrack = new Map<string, Array<{ start: number; dur: number }>>();
+  for (const r of removed) {
+    const list = intervalsByTrack.get(r.trackId) || [];
+    list.push({ start: r.startSec, dur: r.durationSec });
+    intervalsByTrack.set(r.trackId, list);
+  }
+
+  for (const [trackId, intervals] of intervalsByTrack.entries()) {
+    intervals.sort((a, b) => b.start - a.start);
+    for (const iv of intervals) {
+      const end = iv.start + iv.dur;
+      for (const c of remaining) {
+        if (c.trackId === trackId && c.startSec >= end - 0.001) {
+          c.startSec = Math.max(0, Number((c.startSec - iv.dur).toFixed(2)));
+        }
+      }
+    }
+  }
+
+  return remaining;
+}
+
+/**
+ * Moves a clip and any clips sharing its linkedGroupId by the same time delta.
+ * Optionally moves the primary clip onto a new trackId.
+ */
+export function moveClipsWithLinkedGroup(
+  clips: TimelineClip[],
+  targetClipId: string,
+  newStartSec: number,
+  newTrackId?: string
+): TimelineClip[] {
+  const target = clips.find((c) => c.id === targetClipId);
+  if (!target) return clips;
+  const clampedStart = Math.max(0, Number(newStartSec.toFixed(2)));
+  const delta = clampedStart - target.startSec;
+  const groupId = target.linkedGroupId;
+
+  return clips.map((c) => {
+    if (c.id === targetClipId) {
+      return {
+        ...c,
+        startSec: clampedStart,
+        trackId: newTrackId ?? c.trackId,
+      };
+    }
+    if (groupId && c.linkedGroupId === groupId) {
+      return {
+        ...c,
+        startSec: Math.max(0, Number((c.startSec + delta).toFixed(2))),
+      };
+    }
+    return c;
+  });
+}
+
+/**
+ * Expands a list of clip IDs to include every clip sharing a linkedGroupId.
+ */
+export function expandLinkedClipIds(clips: TimelineClip[], clipIds: string[]): string[] {
+  const idSet = new Set(clipIds);
+  const groupIds = new Set<string>();
+  for (const c of clips) {
+    if (idSet.has(c.id) && c.linkedGroupId) groupIds.add(c.linkedGroupId);
+  }
+  if (groupIds.size === 0) return clipIds;
+  for (const c of clips) {
+    if (c.linkedGroupId && groupIds.has(c.linkedGroupId)) idSet.add(c.id);
+  }
+  return Array.from(idSet);
+}
+
+/**
+ * Formats project timeline markers into YouTube-ready chapter timestamps (`0:00 Intro`).
+ */
+export function formatYouTubeChapters(
+  markers: Array<{ timeSec: number; label: string }>
+): string {
+  if (!markers || markers.length === 0) return '';
+  const sorted = [...markers].sort((a, b) => a.timeSec - b.timeSec);
+  return sorted
+    .map((m) => {
+      const totalSec = Math.max(0, Math.floor(m.timeSec));
+      const h = Math.floor(totalSec / 3600);
+      const min = Math.floor((totalSec % 3600) / 60);
+      const sec = totalSec % 60;
+      const stamp =
+        h > 0
+          ? `${h}:${String(min).padStart(2, '0')}:${String(sec).padStart(2, '0')}`
+          : `${min}:${String(sec).padStart(2, '0')}`;
+      return `${stamp} ${(m.label || 'Chapter').trim()}`;
+    })
+    .join('\n');
+}
+
+/**
+ * Computes a concise human-readable remaining ETA string from progress percent and elapsed ms.
+ */
+export function computeExportETA(percent: number, elapsedMs: number): string {
+  if (percent < 3 || percent >= 100 || elapsedMs <= 200) return '';
+  const totalEstimatedMs = elapsedMs / (percent / 100);
+  const remainingSec = Math.max(1, Math.round((totalEstimatedMs - elapsedMs) / 1000));
+  if (remainingSec < 60) return `${remainingSec}s`;
+  const min = Math.floor(remainingSec / 60);
+  const sec = remainingSec % 60;
+  return `${min}m ${String(sec).padStart(2, '0')}s`;
+}
+
